@@ -28,9 +28,9 @@ import {
 } from './treeGeometries';
 
 const LOD_DISTANCES: Record<QualityPreset, { lod1: number; lod2: number }> = {
-  high: { lod1: 185, lod2: 520 },
-  medium: { lod1: 140, lod2: 400 },
-  low: { lod1: 110, lod2: 300 },
+  high: { lod1: 145, lod2: 420 },
+  medium: { lod1: 115, lod2: 330 },
+  low: { lod1: 90, lod2: 260 },
 };
 
 type LODTier = 0 | 1 | 2;
@@ -209,7 +209,7 @@ export const ForestTrees: React.FC = () => {
            }`
         );
     };
-    foliageMat.customProgramCacheKey = () => `forest-foliage-${qualityPreset}-v5`;
+    foliageMat.customProgramCacheKey = () => `forest-foliage-${qualityPreset}-v6`;
 
     return { woodMaterial: woodMat, foliageMaterial: foliageMat };
   }, [qualityPreset, textures, sharedTimeUniform, sharedWindUniform]);

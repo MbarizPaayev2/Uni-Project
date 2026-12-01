@@ -298,7 +298,7 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
                   variant="ghost"
                   size="sm"
                   leftIcon={<RotateCcwIcon className="w-3.5 h-3.5" />}
-                  onClick={resetSimulation}
+                  onClick={() => resetSimulation()}
                 >
                   Sıfırla
                 </Button>
@@ -433,9 +433,9 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
           </HUDPanel>
         </div>
 
-        <div className="lg:col-span-7 flex flex-col items-start lg:items-end justify-end gap-2 pointer-events-auto">
+        <div className="lg:col-span-7 flex flex-col items-start lg:items-end justify-end gap-2 pointer-events-none">
           {disclaimerAcknowledged && (
-            <div className="bg-[rgba(10,26,13,0.82)] backdrop-blur-hud border border-forest-700/50 rounded-hud px-3.5 py-2 max-w-md">
+            <div className="pointer-events-auto bg-[rgba(10,26,13,0.82)] backdrop-blur-hud border border-forest-700/50 rounded-hud px-3.5 py-2 max-w-md">
               <p className="text-[11px] text-text-secondary leading-snug">
                 Təhsil məqsədli simulyasiyadır — real yanğın proqnozu deyil. Real
                 təhlükədə 112 və rəsmi MM göstərişlərini izləyin.

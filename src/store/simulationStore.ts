@@ -132,7 +132,7 @@ interface SimulationStore extends SimulationState {
   pauseSimulation: () => void;
   resumeSimulation: () => void;
   stopSimulation: () => void;
-  resetSimulation: () => void;
+  resetSimulation: (restoreDefaults?: boolean) => void;
   acknowledgeDisclaimer: () => void;
 
   // Grid & Worker Mutations
@@ -382,10 +382,11 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
       lifecycleStatus: state.metrics.isCompleted ? 'completed' : 'idle',
     })),
 
-  resetSimulation: () => {
+  resetSimulation: (restoreDefaults = false) => {
     fireRuntimeState.reset();
     set((state) => ({
       grid: createEmptyGrid(),
+      params: restoreDefaults ? { ...DEFAULT_PARAMS } : state.params,
       lastChanged: [],
       metrics: EMPTY_METRICS,
       pendingIgnitions: [],

@@ -1,0 +1,717 @@
+'use client';
+
+import React, { useEffect, useMemo, useRef } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import {
+  AdditiveBlending,
+  BufferAttribute,
+  CanvasTexture,
+  ClampToEdgeWrapping,
+  Color,
+  DoubleSide,
+  InstancedMesh,
+  Matrix4,
+  MeshBasicMaterial,
+  PlaneGeometry,
+  PointLight,
+  Quaternion,
+  ShaderMaterial,
+  SRGBColorSpace,
+  Vector3,
+} from 'three';
+import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { getSmokeSpriteTexture } from '@/r3f/fire/fireTextures';
+
+function createFlameSpriteTexture(): CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Teardrop overlapping hot core + outer flickering tongues
+  for (let i = 0; i < 6; i++) {
+    const ox = (Math.sin(i * 2.4) * 0.08 + 0.5) * size;
+    const oy = (0.68 - i * 0.07) * size;
+    const r = size * (0.34 - i * 0.042);
+    const grad = ctx.createRadialGradient(ox, oy, r * 0.08, ox, oy, r);
+    grad.addColorStop(0, 'rgba(255, 248, 210, 0.92)');
+    grad.addColorStop(0.35, 'rgba(255, 162, 34, 0.65)');
+    grad.addColorStop(0.75, 'rgba(220, 58, 8, 0.22)');
+    grad.addColorStop(1, 'rgba(180, 20, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(ox, oy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new CanvasTexture(canvas);
+  tex.wrapS = ClampToEdgeWrapping;
+  tex.wrapT = ClampToEdgeWrapping;
+  tex.colorSpace = SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createWaterStreakTexture(): CanvasTexture {
+  const w = 64;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  for (let i = 0; i < 5; i++) {
+    const sx = w * (0.28 + i * 0.11);
+    const sy = h * (0.18 + (i % 2) * 0.12);
+    const ey = h * (0.85 - (i % 3) * 0.08);
+    const grad = ctx.createLinearGradient(sx, sy, sx, ey);
+    grad.addColorStop(0, 'rgba(224, 242, 254, 0)');
+    grad.addColorStop(0.25, 'rgba(224, 242, 254, 0.55)');
+    grad.addColorStop(0.65, 'rgba(186, 230, 253, 0.72)');
+    grad.addColorStop(1, 'rgba(241, 245, 249, 0)');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 7 - i * 0.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + (i % 2 === 0 ? 3 : -3), ey);
+    ctx.stroke();
+  }
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createEmberSpriteTexture(): CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255, 245, 200, 1)');
+  grad.addColorStop(0.35, 'rgba(255, 140, 24, 0.85)');
+  grad.addColorStop(1, 'rgba(220, 40, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+import {
+  CAMPFIRE_POS,
+  EMBER_LANDING_POS,
+  type CinematicStoryState,
+} from './timeline';
+
+const WILDFIRE_CENTER_X = 14.5;
+const WILDFIRE_CENTER_Z = 74.0;
+
+interface FireClusterNode {
+  x: number;
+  z: number;
+  baseScale: number;
+  ignitionDelay: number; // 0..1 across Scene 04 -> Scene 05
+  phase: number;
+}
+
+const FIRE_CLUSTER_NODES: FireClusterNode[] = (() => {
+  const nodes: FireClusterNode[] = [];
+  // Ignition trail from EMBER_LANDING_POS (8.8, 89) northward uphill into pine grove (14..24, 62..88)
+  for (let i = 0; i < 48; i++) {
+    const t = i / 47;
+    const seedA = Math.sin(i * 19.37) * 0.5 + 0.5;
+    const seedB = Math.cos(i * 31.17) * 0.5 + 0.5;
+    const spread = 1.5 + t * 14.5;
+    const cx = EMBER_LANDING_POS[0] + t * 8.2 + (seedA - 0.5) * spread * 1.45;
+    const cz = EMBER_LANDING_POS[2] - t * 26.0 + (seedB - 0.5) * spread;
+    nodes.push({
+      x: cx,
+      z: cz,
+      baseScale: 1.5 + t * 3.8 + seedA * 1.9,
+      ignitionDelay: Math.min(0.95, t * 0.85 + seedB * 0.12),
+      phase: i * 1.37,
+    });
+  }
+  return nodes;
+})();
+
+const SCORCH_VERT = `
+  varying vec2 vLocalXZ;
+  void main() {
+    vLocalXZ = position.xz;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SCORCH_FRAG = `
+  uniform float uCharAmount;
+  uniform float uHotEmbers;
+  uniform float uTime;
+  varying vec2 vLocalXZ;
+
+  float h(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.17);
+    return fract(p.x * p.y);
+  }
+  float n(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(h(i), h(i + vec2(1.0, 0.0)), f.x),
+      mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), f.x),
+      f.y
+    );
+  }
+
+  void main() {
+    // Smooth organic elliptical footprint oriented along wildfire uphill sweep
+    vec2 p = vec2(vLocalXZ.x / 16.0, (vLocalXZ.y + 4.0) / 18.0);
+    float dist = length(p);
+    float edge = n(vLocalXZ * 0.18 + vec2(4.1, 2.7)) * 0.35;
+    float radiusMax = clamp(uCharAmount * 1.12, 0.0, 1.12);
+    float mask = 1.0 - smoothstep(radiusMax * 0.45, max(0.02, radiusMax + edge), dist);
+    if (mask < 0.02 || uCharAmount < 0.02) discard;
+
+    float cracks = pow(1.0 - abs(n(vLocalXZ * 0.65) * 2.0 - 1.0), 4.0);
+    vec3 col = mix(vec3(0.05, 0.04, 0.035), vec3(0.14, 0.12, 0.11), n(vLocalXZ * 0.3) * 0.45);
+    float glow = cracks * uHotEmbers * (0.65 + 0.35 * sin(uTime * 5.0 + vLocalXZ.x));
+    col += vec3(1.0, 0.34, 0.03) * glow * mask;
+
+    gl_FragColor = vec4(col, mask * 0.88);
+  }
+`;
+
+export interface CinematicEffectsProps {
+  storyRef: React.MutableRefObject<CinematicStoryState>;
+  elapsedRef: React.MutableRefObject<number>;
+  heliPosRef: React.MutableRefObject<Vector3>;
+  hoseOriginsRef: React.MutableRefObject<Vector3[]>;
+  hoseTargetsRef: React.MutableRefObject<Vector3[]>;
+}
+
+export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
+  storyRef,
+  elapsedRef,
+  heliPosRef,
+  hoseOriginsRef,
+  hoseTargetsRef,
+}) => {
+  const { camera } = useThree();
+  const textures = useMemo(
+    () => ({
+      smokeTexture: getSmokeSpriteTexture(),
+      flameTexture: createFlameSpriteTexture(),
+      emberTexture: createEmberSpriteTexture(),
+      waterStreakTexture: createWaterStreakTexture(),
+    }),
+    []
+  );
+
+  const campFlameRef = useRef<InstancedMesh | null>(null);
+  const fireFlamesRef = useRef<InstancedMesh | null>(null);
+  const smokePlumeRef = useRef<InstancedMesh | null>(null);
+  const emberSparksRef = useRef<InstancedMesh | null>(null);
+  const waterDropsRef = useRef<InstancedMesh | null>(null);
+  const steamCloudsRef = useRef<InstancedMesh | null>(null);
+  const hoseDropsRef = useRef<InstancedMesh | null>(null);
+  const heroEmberRef = useRef<InstancedMesh | null>(null);
+  const campLightRef = useRef<PointLight | null>(null);
+  const fireLightRef = useRef<PointLight | null>(null);
+
+  const unitPlaneGeo = useMemo(() => new PlaneGeometry(1, 1), []);
+
+  // Subdivided terrain-conforming scorch mat centered around wildfire hill (x:13, z:75)
+  const scorchGeo = useMemo(() => {
+    const cx = 13.0;
+    const cz = 75.5;
+    const g = new PlaneGeometry(36, 40, 30, 30);
+    g.rotateX(-Math.PI / 2);
+    const pos = g.getAttribute('position') as BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const wx = cx + pos.getX(i);
+      const wz = cz + pos.getZ(i);
+      pos.setY(i, sampleTerrainHeight(wx, wz) + 0.08);
+    }
+    g.computeVertexNormals();
+    return g;
+  }, []);
+
+  const scorchMat = useMemo(
+    () =>
+      new ShaderMaterial({
+        vertexShader: SCORCH_VERT,
+        fragmentShader: SCORCH_FRAG,
+        transparent: true,
+        depthWrite: false,
+        uniforms: {
+          uCharAmount: { value: 0 },
+          uHotEmbers: { value: 0 },
+          uTime: { value: 0 },
+        },
+      }),
+    []
+  );
+
+  const flameMat = useMemo(
+    () =>
+      new MeshBasicMaterial({
+        map: textures.flameTexture,
+        transparent: true,
+        opacity: 0.92,
+        blending: AdditiveBlending,
+        depthWrite: false,
+        side: DoubleSide,
+      }),
+    [textures]
+  );
+
+  const smokeMat = useMemo(
+    () =>
+      new MeshBasicMaterial({
+        map: textures.smokeTexture,
+        color: '#44403c',
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      }),
+    [textures]
+  );
+
+  const emberMat = useMemo(
+    () =>
+      new MeshBasicMaterial({
+        map: textures.emberTexture,
+        color: '#ff9632',
+        transparent: true,
+        opacity: 0.96,
+        blending: AdditiveBlending,
+        depthWrite: false,
+      }),
+    [textures]
+  );
+
+  const waterMat = useMemo(
+    () =>
+      new MeshBasicMaterial({
+        map: textures.waterStreakTexture,
+        color: '#e0f2fe',
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+      }),
+    [textures]
+  );
+
+  const steamMat = useMemo(
+    () =>
+      new MeshBasicMaterial({
+        map: textures.smokeTexture,
+        color: '#e2e8f0',
+        transparent: true,
+        opacity: 0.3,
+        depthWrite: false,
+      }),
+    [textures]
+  );
+
+  const dummyMat = useMemo(() => new Matrix4(), []);
+  const dummyPos = useMemo(() => new Vector3(), []);
+  const dummyQuat = useMemo(() => new Quaternion(), []);
+  const rollQuat = useMemo(() => new Quaternion(), []);
+  const rollAxis = useMemo(() => new Vector3(0, 0, 1), []);
+  const dummyScale = useMemo(() => new Vector3(), []);
+  const tmpColor = useMemo(() => new Color(), []);
+
+  useEffect(() => {
+    return () => {
+      unitPlaneGeo.dispose();
+      scorchGeo.dispose();
+      scorchMat.dispose();
+      flameMat.dispose();
+      smokeMat.dispose();
+      emberMat.dispose();
+      waterMat.dispose();
+      steamMat.dispose();
+      textures.flameTexture.dispose();
+      textures.emberTexture.dispose();
+      textures.waterStreakTexture.dispose();
+    };
+  }, [
+    unitPlaneGeo,
+    scorchGeo,
+    scorchMat,
+    flameMat,
+    smokeMat,
+    emberMat,
+    waterMat,
+    steamMat,
+    textures.flameTexture,
+    textures.emberTexture,
+    textures.waterStreakTexture,
+  ]);
+
+  useFrame(({ clock }) => {
+    const story = storyRef.current;
+    const t = elapsedRef.current;
+    const waveT = clock.elapsedTime;
+    dummyQuat.copy(camera.quaternion);
+
+    // 1. Update animated terrain scorch decal
+    scorchMat.uniforms.uCharAmount.value = story.wildfireChar;
+    scorchMat.uniforms.uHotEmbers.value = Math.max(0.15, story.wildfireScale);
+    scorchMat.uniforms.uTime.value = waveT;
+
+    // 2. Local Campfire flames & warm firelight
+    const cf = campFlameRef.current;
+    if (cf) {
+      let cCount = 0;
+      if (story.campfireLevel > 0.04) {
+        const cfScale = story.campfireLevel;
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2;
+          const rad = i === 0 ? 0 : 0.14;
+          const wx = CAMPFIRE_POS[0] + Math.cos(ang) * rad;
+          const wz = CAMPFIRE_POS[2] + Math.sin(ang) * rad;
+          const wobble = Math.sin(waveT * 8 + i * 1.9) * 0.05 * story.windIntensity;
+          const fh = (0.42 + (i % 3) * 0.14) * cfScale * (0.85 + 0.15 * Math.sin(waveT * 11 + i));
+          dummyPos.set(wx + wobble, CAMPFIRE_POS[1] + fh * 0.45 + 0.08, wz);
+          dummyScale.set(fh * 0.72, fh, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          cf.setMatrixAt(cCount++, dummyMat);
+        }
+      }
+      cf.count = cCount;
+      cf.visible = cCount > 0;
+      if (cCount > 0) cf.instanceMatrix.needsUpdate = true;
+    }
+    if (campLightRef.current) {
+      campLightRef.current.intensity =
+        story.campfireLevel * (1.8 + Math.sin(waveT * 14) * 0.35);
+    }
+
+    // 3. Escaping Wind-Blown Hero Ember (17.6s -> 19.3s)
+    const he = heroEmberRef.current;
+    if (he) {
+      if (story.emberFlightT > 0 && story.emberFlightT < 1) {
+        const ft = story.emberFlightT;
+        const wx =
+          CAMPFIRE_POS[0] + (EMBER_LANDING_POS[0] - CAMPFIRE_POS[0]) * ft +
+          Math.sin(ft * 9.0) * 0.35;
+        const wz =
+          CAMPFIRE_POS[2] + (EMBER_LANDING_POS[2] - CAMPFIRE_POS[2]) * ft;
+        const groundY = sampleTerrainHeight(wx, wz);
+        const arc = Math.sin(ft * Math.PI) * 1.45;
+        dummyPos.set(wx, groundY + 0.25 + arc, wz);
+        dummyScale.set(0.38, 0.38, 1);
+        dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+        he.setMatrixAt(0, dummyMat);
+        he.count = 1;
+        he.visible = true;
+        he.instanceMatrix.needsUpdate = true;
+      } else {
+        he.count = 0;
+        he.visible = false;
+      }
+    }
+
+    // 4. Expanding Dry-Grass -> Pine-Canopy Wildfire Flames
+    const ff = fireFlamesRef.current;
+    if (ff) {
+      let count = 0;
+      if (story.wildfireScale > 0.01) {
+        for (let i = 0; i < FIRE_CLUSTER_NODES.length; i++) {
+          const node = FIRE_CLUSTER_NODES[i];
+          const progressThreshold = Math.min(1, t >= 19.0 ? (t - 19.0) / 10.0 : 0);
+          if (progressThreshold < node.ignitionDelay) continue;
+          const age = Math.min(1, (progressThreshold - node.ignitionDelay) * 4.5);
+          const heightScale =
+            node.baseScale * age * (0.28 + story.wildfireScale * 0.95);
+          if (heightScale < 0.25) continue;
+
+          const wy = sampleTerrainHeight(node.x, node.z);
+          const windTilt = Math.sin(waveT * 6.5 + node.phase) * 0.25 * story.windIntensity;
+          dummyPos.set(
+            node.x + windTilt + story.windIntensity * heightScale * 0.14,
+            wy + heightScale * 0.44,
+            node.z - story.windIntensity * heightScale * 0.16
+          );
+          dummyScale.set(heightScale * 0.72, heightScale * 1.15, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          ff.setMatrixAt(count++, dummyMat);
+        }
+      }
+      ff.count = count;
+      ff.visible = count > 0;
+      if (count > 0) ff.instanceMatrix.needsUpdate = true;
+    }
+
+    if (fireLightRef.current) {
+      fireLightRef.current.intensity =
+        story.wildfireScale * (22 + Math.sin(waveT * 11.3) * 4.5);
+    }
+
+    // 5. Buoyant Wind-Sheared Smoke Plumes (from Campfire initially + Wildfire column)
+    const sm = smokePlumeRef.current;
+    if (sm) {
+      let count = 0;
+      // Campfire gentle smoke wisps (t = 0..24s)
+      if (story.campfireLevel > 0.08) {
+        for (let i = 0; i < 8; i++) {
+          const cycle = ((waveT * 0.28 + i / 8) % 1);
+          const wx = CAMPFIRE_POS[0] + cycle * story.windIntensity * 4.5;
+          const wz = CAMPFIRE_POS[2] - cycle * story.windIntensity * 5.2;
+          const wy = CAMPFIRE_POS[1] + 0.5 + cycle * 4.2;
+          const sc = (0.55 + cycle * 1.65) * Math.sin(cycle * Math.PI);
+          dummyPos.set(wx, wy, wz);
+          dummyScale.set(sc, sc, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          sm.setMatrixAt(count++, dummyMat);
+        }
+      }
+
+      // Cohesive billowing wildfire smoke column (56 interlocking rotated puffs, zero dotted gap seams)
+      if (t > 19.2 && (story.wildfireScale > 0.05 || story.wildfireChar > 0.2)) {
+        const smokeWeight = Math.max(story.wildfireScale, story.wildfireChar * 0.5);
+        for (let i = 0; i < 56 && count < 64; i++) {
+          const cycle = ((waveT * 0.11 + i / 56) % 1);
+          const seedA = Math.sin(i * 12.7 + 0.4);
+          const seedB = Math.cos(i * 19.3 - 0.8);
+          const wx =
+            WILDFIRE_CENTER_X +
+            seedA * (5.5 + cycle * 15) +
+            cycle * story.windIntensity * 26;
+          const wz =
+            WILDFIRE_CENTER_Z +
+            seedB * (5.5 + cycle * 15) -
+            cycle * story.windIntensity * 32;
+          const wy =
+            sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) +
+            1.8 +
+            cycle * (26 + smokeWeight * 34);
+          const fade = Math.sin(Math.pow(cycle, 0.72) * Math.PI);
+          const sc = (10.5 + cycle * 24.0) * smokeWeight * Math.max(0.28, fade);
+          dummyPos.set(wx, wy, wz);
+          rollQuat.setFromAxisAngle(rollAxis, i * 1.17 + waveT * (i % 2 === 0 ? 0.18 : -0.14));
+          const rotQ = dummyQuat.clone().multiply(rollQuat);
+          dummyScale.set(sc * 1.15, sc * 0.92, 1);
+          dummyMat.compose(dummyPos, rotQ, dummyScale);
+          sm.setMatrixAt(count++, dummyMat);
+        }
+      }
+
+      sm.count = count;
+      sm.visible = count > 0;
+      if (count > 0) sm.instanceMatrix.needsUpdate = true;
+    }
+
+    // 6. Buoyant Helical Ember Sparks above firefront
+    const em = emberSparksRef.current;
+    if (em) {
+      let count = 0;
+      if (story.wildfireScale > 0.08) {
+        for (let i = 0; i < 56; i++) {
+          const cycle = ((waveT * 0.45 + i / 56) % 1);
+          const swirlX = Math.sin(waveT * 3 + i * 2.1) * (2.5 + cycle * 6);
+          const wx = WILDFIRE_CENTER_X + swirlX + cycle * story.windIntensity * 22;
+          const wz = WILDFIRE_CENTER_Z + Math.cos(i * 4.3) * 8 - cycle * story.windIntensity * 26;
+          const wy =
+            sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) +
+            1.5 +
+            cycle * 28 * story.wildfireScale;
+          const sc = (0.35 + (1 - cycle) * 0.45) * story.wildfireScale;
+          dummyPos.set(wx, wy, wz);
+          dummyScale.set(sc, sc * 1.4, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          em.setMatrixAt(count++, dummyMat);
+        }
+      }
+      em.count = count;
+      em.visible = count > 0;
+      if (count > 0) em.instanceMatrix.needsUpdate = true;
+    }
+
+    // 7. Volumetric Helicopter Water Deluge Cascade (Scene 06: 31.3s - 34.3s)
+    const wd = waterDropsRef.current;
+    if (wd) {
+      let count = 0;
+      if (story.waterDropT > 0.02) {
+        const dropOrigin = heliPosRef.current;
+        const targetGroundY = sampleTerrainHeight(dropOrigin.x, dropOrigin.z);
+        const fallHeight = Math.max(8, dropOrigin.y - 5.5 - targetGroundY);
+
+        for (let i = 0; i < 180; i++) {
+          // Stagger release within [0..1] window
+          const particleSeed = (i * 0.6180339) % 1;
+          const localAge = (story.waterDropT * 1.8 - particleSeed * 0.85);
+          if (localAge <= 0 || localAge >= 1.0) continue;
+
+          const ang = (i * 2.3999) % (Math.PI * 2);
+          const spread = (0.6 + localAge * 4.8) * Math.sqrt((i % 13) / 12);
+          const wx = dropOrigin.x + Math.cos(ang) * spread;
+          const wz = dropOrigin.z + Math.sin(ang) * spread;
+          const dropFrac = localAge * localAge; // gravity acceleration
+          const wy = dropOrigin.y - 5.5 - dropFrac * fallHeight;
+
+          const width = 1.6 + localAge * 3.4;
+          const stretch = 5.2 + localAge * 7.8;
+          dummyPos.set(wx, wy, wz);
+          dummyScale.set(width, stretch, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          wd.setMatrixAt(count++, dummyMat);
+        }
+      }
+      wd.count = count;
+      wd.visible = count > 0;
+      if (count > 0) wd.instanceMatrix.needsUpdate = true;
+    }
+
+    // 8. Expanding Suppression Steam Clouds on Deluge & Hose Impact
+    const st = steamCloudsRef.current;
+    if (st) {
+      let count = 0;
+      if (story.suppressionSteam > 0.03) {
+        for (let i = 0; i < 42; i++) {
+          const cycle = ((waveT * 0.35 + i / 42) % 1);
+          const ang = i * 2.3999;
+          const dist = Math.sqrt(i / 42) * 14.0;
+          const wx = WILDFIRE_CENTER_X + Math.cos(ang) * dist;
+          const wz = WILDFIRE_CENTER_Z + Math.sin(ang) * dist;
+          const wy = sampleTerrainHeight(wx, wz) + 2.5 + cycle * 16.5;
+          const fade = Math.sin(cycle * Math.PI) * story.suppressionSteam;
+          const sc = (9.5 + cycle * 18.0) * fade;
+          if (sc < 0.3) continue;
+          dummyPos.set(wx, wy, wz);
+          rollQuat.setFromAxisAngle(rollAxis, i * 0.85 - waveT * 0.25);
+          dummyScale.set(sc * 1.2, sc * 0.9, 1);
+          dummyMat.compose(dummyPos, dummyQuat.clone().multiply(rollQuat), dummyScale);
+          st.setMatrixAt(count++, dummyMat);
+        }
+      }
+      st.count = count;
+      st.visible = count > 0;
+      if (count > 0) st.instanceMatrix.needsUpdate = true;
+    }
+
+    // 9. Ground Crew Parabolic Water Hose Jet Streams (Scene 07: 36.6s - 40.8s)
+    const hd = hoseDropsRef.current;
+    if (hd) {
+      let count = 0;
+      const origins = hoseOriginsRef.current;
+      const targets = hoseTargetsRef.current;
+      if (story.hoseStreamLevel > 0.05 && origins.length > 0 && targets.length > 0) {
+        for (let hIdx = 0; hIdx < origins.length && hIdx < targets.length; hIdx++) {
+          const orig = origins[hIdx];
+          const tgt = targets[hIdx];
+          for (let p = 0; p < 36; p++) {
+            const s = ((waveT * 2.4 + p / 36 + hIdx * 0.31) % 1);
+            const wx = orig.x + (tgt.x - orig.x) * s + Math.sin(p * 3.1) * 0.35 * s;
+            const wz = orig.z + (tgt.z - orig.z) * s + Math.cos(p * 2.7) * 0.35 * s;
+            const arcLift = Math.sin(s * Math.PI) * 3.2;
+            const wy = orig.y + (tgt.y - orig.y) * s + arcLift;
+            const sc = (0.38 + s * 0.95) * story.hoseStreamLevel;
+            dummyPos.set(wx, wy, wz);
+            dummyScale.set(sc, sc * 0.85, 1);
+            dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+            hd.setMatrixAt(count++, dummyMat);
+          }
+        }
+      }
+      hd.count = count;
+      hd.visible = count > 0;
+      if (count > 0) hd.instanceMatrix.needsUpdate = true;
+    }
+    void tmpColor;
+  });
+
+  return (
+    <group name="cinematic-story-effects">
+      {/* Terrain-hugging dynamic charred burn patch under expanding wildfire */}
+      <mesh position={[13, 0, 75.5]} geometry={scorchGeo} material={scorchMat} />
+
+      {/* Warm lights illuminating campsite & pine canopy */}
+      <pointLight
+        ref={campLightRef}
+        position={[CAMPFIRE_POS[0], CAMPFIRE_POS[1] + 0.7, CAMPFIRE_POS[2]]}
+        color="#ff8a34"
+        distance={14}
+        decay={2}
+        intensity={2}
+      />
+      <pointLight
+        ref={fireLightRef}
+        position={[
+          WILDFIRE_CENTER_X,
+          sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) + 7,
+          WILDFIRE_CENTER_Z,
+        ]}
+        color="#ff5a16"
+        distance={85}
+        decay={1.8}
+        intensity={0}
+      />
+
+      {/* Campfire flames */}
+      <instancedMesh
+        ref={campFlameRef}
+        args={[unitPlaneGeo, flameMat, 8]}
+        frustumCulled={false}
+      />
+
+      {/* Escaping wind-blown hero ember */}
+      <instancedMesh
+        ref={heroEmberRef}
+        args={[unitPlaneGeo, emberMat, 2]}
+        frustumCulled={false}
+      />
+
+      {/* Expanding wildfire flames */}
+      <instancedMesh
+        ref={fireFlamesRef}
+        args={[unitPlaneGeo, flameMat, 64]}
+        frustumCulled={false}
+      />
+
+      {/* Billowing smoke plume column */}
+      <instancedMesh
+        ref={smokePlumeRef}
+        args={[unitPlaneGeo, smokeMat, 64]}
+        frustumCulled={false}
+      />
+
+      {/* Buoyant wildfire ember sparks */}
+      <instancedMesh
+        ref={emberSparksRef}
+        args={[unitPlaneGeo, emberMat, 64]}
+        frustumCulled={false}
+      />
+
+      {/* Volumetric Helicopter water drop curtain */}
+      <instancedMesh
+        ref={waterDropsRef}
+        args={[unitPlaneGeo, waterMat, 200]}
+        frustumCulled={false}
+      />
+
+      {/* Suppression steam clouds */}
+      <instancedMesh
+        ref={steamCloudsRef}
+        args={[unitPlaneGeo, steamMat, 48]}
+        frustumCulled={false}
+      />
+
+      {/* Ground firefighter hose water streams */}
+      <instancedMesh
+        ref={hoseDropsRef}
+        args={[unitPlaneGeo, waterMat, 128]}
+        frustumCulled={false}
+      />
+    </group>
+  );
+};

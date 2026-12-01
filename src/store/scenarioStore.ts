@@ -9,7 +9,7 @@ import { GRID_SIZE, gridToWorldCenter } from '@/lib/worldGrid';
 import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
-} from '@/r3f/camera/CameraRig';
+} from '@/r3f/camera/cameraConstants';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useSimulationStore } from '@/store/simulationStore';
 import { getScenarioById, SCENARIO_DEFINITIONS } from '@/scenarios/definitions';
@@ -339,7 +339,7 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
     fireRuntimeState.firebreakAnchor = null;
     fireRuntimeState.hoverGrid = null;
     const simStore = useSimulationStore.getState();
-    simStore.resetSimulation();
+    simStore.resetSimulation(true);
     simStore.requestCameraFocus(DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET);
 
     set((state) => ({

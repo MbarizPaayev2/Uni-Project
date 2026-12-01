@@ -1,0 +1,175 @@
+'use client';
+
+import React, { useEffect } from 'react';
+import {
+  CINEMATIC_TOTAL_DURATION,
+  useCinematicStore,
+} from '@/store/cinematicStore';
+import { evaluateCinematicStory } from '@/r3f/cinematic/timeline';
+
+const SCENE_CHAPTERS: Record<number, { code: string; labelAz: string }> = {
+  1: { code: '01', labelAz: 'Meşə Sükutu' },
+  2: { code: '02', labelAz: 'Ailə Pikniki' },
+  3: { code: '03', labelAz: 'Nəzarətsiz Ocaq' },
+  4: { code: '04', labelAz: 'Qığılcım Alovlanır' },
+  5: { code: '05', labelAz: 'Yanğın Yayılır' },
+  6: { code: '06', labelAz: 'Hava Müdaxiləsi' },
+  7: { code: '07', labelAz: 'Yerüstü Qüvvələr' },
+  8: { code: '08', labelAz: 'Meşəni Qoruyun' },
+};
+
+export const CinematicIntroOverlay: React.FC = () => {
+  const status = useCinematicStore((s) => s.status);
+  const elapsedSec = useCinematicStore((s) => s.elapsedSec);
+  const isMuted = useCinematicStore((s) => s.isMuted);
+  const skipIntro = useCinematicStore((s) => s.skipIntro);
+  const toggleMute = useCinematicStore((s) => s.toggleMute);
+
+  // Support deterministic scrub inspection via custom event during active playback
+  useEffect(() => {
+    if (status !== 'PLAYING') return;
+    const onSeek = (ev: Event) => {
+      const sec = (ev as CustomEvent<number>).detail;
+      if (typeof sec === 'number' && Number.isFinite(sec)) {
+        const store = useCinematicStore.getState();
+        if (sec >= CINEMATIC_TOTAL_DURATION) {
+          store.completeIntro();
+        } else {
+          store.setElapsedSec(sec);
+        }
+      }
+    };
+    window.addEventListener('cinematic:seek', onSeek);
+    return () => window.removeEventListener('cinematic:seek', onSeek);
+  }, [status]);
+
+  // Allow keyboard Escape or Spacebar to skip intro cleanly anytime
+  useEffect(() => {
+    if (status !== 'PLAYING') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === ' ') {
+        e.preventDefault();
+        skipIntro();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [status, skipIntro]);
+
+  if (status !== 'PLAYING') return null;
+
+  const story = evaluateCinematicStory(elapsedSec);
+  const chapter = SCENE_CHAPTERS[story.sceneNumber];
+  const progressPct = Math.min(
+    100,
+    Math.max(0, (elapsedSec / CINEMATIC_TOTAL_DURATION) * 100)
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-40 pointer-events-none flex flex-col justify-between overflow-hidden"
+      data-testid="cinematic-intro-overlay"
+    >
+      {/* Subtle cinema letterbox vignette framing top & bottom sky/earth without hiding 3D world */}
+      <div
+        className="w-full h-24 shrink-0 px-5 sm:px-8 pt-5 flex items-start justify-between"
+        style={{
+          background:
+            'linear-gradient(to bottom, rgba(7,15,9,0.55) 0%, transparent 100%)',
+        }}
+      >
+        <div
+          className="flex items-center gap-2.5 text-[11px] font-mono tracking-wider uppercase text-text-secondary/90"
+          data-testid="cinematic-chapter-badge"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-fire-500 animate-pulse" />
+          <span className="text-fire-400 font-semibold">{chapter.code}</span>
+          <span>·</span>
+          <span>{chapter.labelAz}</span>
+        </div>
+
+        <span className="text-[11px] font-mono text-text-muted tabular-nums">
+          {Math.floor(elapsedSec)}s / {Math.floor(CINEMATIC_TOTAL_DURATION)}s
+        </span>
+      </div>
+
+      {/* Scene 08 Editorial Closing Message */}
+      <div className="flex-1 flex items-center justify-center px-6 text-center">
+        {(story.messageLine1Opacity > 0.02 || story.messageLine2Opacity > 0.02) && (
+          <div className="max-w-3xl space-y-5 drop-shadow-[0_4px_24px_rgba(0,0,0,0.85)]">
+            <div
+              style={{ opacity: story.messageLine1Opacity }}
+              className="space-y-1.5 transition-opacity duration-200"
+            >
+              <h2 className="text-2xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-white leading-tight">
+                One moment of carelessness can become a forest disaster.
+              </h2>
+              <p className="text-xs sm:text-sm font-mono text-amber-200/90">
+                Bir anlıq diqqətsizlik meşə fəlakətinə çevrilə bilər.
+              </p>
+            </div>
+
+            <div
+              style={{ opacity: story.messageLine2Opacity }}
+              className="space-y-1 transition-opacity duration-200"
+            >
+              <p className="text-base sm:text-xl font-medium text-emerald-200 tracking-wide">
+                Protect the forest. Extinguish every fire completely.
+              </p>
+              <p className="text-xs font-mono text-text-secondary">
+                Meşəni qoruyun. Hər ocağı tam söndürün.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Utility Strip (Audio Toggle, Minimal Skip Button & Hairline Progress) */}
+      <div
+        className="w-full shrink-0 flex flex-col justify-end"
+        style={{
+          background:
+            'linear-gradient(to top, rgba(7,15,9,0.68) 0%, transparent 100%)',
+        }}
+      >
+        <div className="px-4 sm:px-8 pb-4 pt-6 flex items-center justify-end gap-2.5 pointer-events-auto">
+          <button
+            type="button"
+            onClick={toggleMute}
+            data-testid="cinematic-mute-btn"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono bg-[rgba(10,26,13,0.75)] hover:bg-[rgba(15,38,19,0.92)] border border-forest-600/60 text-text-secondary hover:text-text-primary backdrop-blur-sm transition-colors"
+            aria-label={isMuted ? 'Səsi aç' : 'Səsi bağla'}
+          >
+            {isMuted ? (
+              <>
+                <span className="w-2 h-2 rounded-full bg-text-muted" />
+                Səsi Aç
+              </>
+            ) : (
+              <>
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                Səs Açıqdır
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={skipIntro}
+            data-testid="cinematic-skip-btn"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-mono uppercase tracking-wider bg-[rgba(10,26,13,0.82)] hover:bg-fire-600/90 border border-forest-500/70 hover:border-fire-500 text-text-primary hover:text-white backdrop-blur-sm transition-colors"
+          >
+            Girişi Keç (Skip) →
+          </button>
+        </div>
+
+        <div className="w-full h-0.5 bg-forest-950/80">
+          <div
+            className="h-full bg-fire-500 transition-[width] duration-150 ease-linear"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};

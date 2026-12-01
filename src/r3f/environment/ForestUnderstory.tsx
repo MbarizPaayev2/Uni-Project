@@ -136,27 +136,33 @@ export function getUnderstoryLayout(): UnderstoryLayout {
   const scale = new Vector3();
   const up = new Vector3(0, 1, 0);
 
-  // Focus higher understory density in visible forest corridor & midground groves + scattered clearings
-  for (let i = 0; i < 6500 && ferns.length < 2800; i++) {
-    const nearCorridor = i < 2200;
-    const x = nearCorridor ? (rng() - 0.5) * 560 : (rng() - 0.5) * 1860;
-    const z = nearCorridor ? (rng() - 0.5) * 560 + 20 : (rng() - 0.5) * 1860;
+  // Rich lush forest floor ferns + mid-height wild woodland shrubs
+  for (let i = 0; i < 36000 && ferns.length < 16500; i++) {
+    const nearCorridor = i < 10500;
+    const x = nearCorridor ? (rng() - 0.5) * 560 : (rng() - 0.5) * 1880;
+    const z = nearCorridor ? (rng() - 0.5) * 560 + 35 : (rng() - 0.5) * 1880;
 
     const slope = sampleTerrainSlopeDegrees(x, z);
-    if (slope > 28) continue;
+    if (slope > 32) continue;
 
-    const density = sampleForestDensityMask(x, z);
-    // Ferns thrive under filtered woodland canopy and along clearing edges
-    if (rng() > 0.28 + density * 0.65) continue;
+    const density = sampleForestDensityMask(x, z, slope);
+    if (density < 0.08) continue;
+    // Dense undergrowth thrives inside forest stands and along woodland glade edges
+    if (rng() > 0.4 + density * 0.58) continue;
 
     const y = sampleTerrainHeight(x, z);
-    const s = 0.72 + rng() * 0.95;
+    const isLargeShrub = rng() < 0.42;
+    const s = isLargeShrub ? 1.45 + rng() * 1.55 : 0.82 + rng() * 0.98;
     pos.set(x, y - 0.06, z);
     quat.setFromAxisAngle(up, rng() * Math.PI * 2);
-    scale.set(s * (0.9 + rng() * 0.3), s * (0.8 + rng() * 0.45), s * (0.9 + rng() * 0.3));
+    scale.set(
+      s * (0.92 + rng() * 0.38),
+      s * (isLargeShrub ? 1.15 + rng() * 0.45 : 0.8 + rng() * 0.45),
+      s * (0.92 + rng() * 0.38)
+    );
 
-    const tone = 0.78 + rng() * 0.34;
-    const tint = new Color(tone * 0.98, tone * 1.03, tone * 0.88);
+    const tone = (isLargeShrub ? 0.68 : 0.78) + rng() * 0.32;
+    const tint = new Color(tone * 0.94, tone * 1.04, tone * 0.84);
     const cell = worldToGrid(x, z);
     const idx = ferns.length;
     ferns.push({
@@ -170,10 +176,10 @@ export function getUnderstoryLayout(): UnderstoryLayout {
     else cellToFernIndices.set(cell.cellIndex, [idx]);
   }
 
-  for (let i = 0; i < 2400 && stones.length < 950; i++) {
-    const nearCorridor = i < 900;
-    const x = nearCorridor ? (rng() - 0.5) * 520 : (rng() - 0.5) * 1860;
-    const z = nearCorridor ? (rng() - 0.5) * 520 + 25 : (rng() - 0.5) * 1860;
+  for (let i = 0; i < 4200 && stones.length < 1800; i++) {
+    const nearCorridor = i < 1500;
+    const x = nearCorridor ? (rng() - 0.5) * 460 : (rng() - 0.5) * 1860;
+    const z = nearCorridor ? (rng() - 0.5) * 460 + 40 : (rng() - 0.5) * 1860;
     const slope = sampleTerrainSlopeDegrees(x, z);
     if (rng() > (slope > 15 ? 0.65 : 0.28)) continue;
 

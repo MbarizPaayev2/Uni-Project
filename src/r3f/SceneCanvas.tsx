@@ -6,6 +6,7 @@ import { ACESFilmicToneMapping, PCFSoftShadowMap } from 'three';
 import { useSimulationStore } from '@/store/simulationStore';
 import { ForestEnvironment } from '@/r3f/environment/ForestEnvironment';
 import { FireSimulationVisuals } from '@/r3f/fire/FireSimulationVisuals';
+import { CinematicDirector } from '@/r3f/cinematic/CinematicDirector';
 import { ScenarioVisuals3D } from '@/r3f/scenarios/ScenarioVisuals3D';
 import {
   CameraRig,
@@ -141,6 +142,9 @@ export function SceneCanvas({
 
           {/* ── Phase 4 3D Forest Environment ── */}
           <ForestEnvironment />
+
+          {/* ── Opening 3D Cinematic Story Sequence (Disposes cleanly after finish/skip) ── */}
+          <CinematicDirector />
 
           {/* ── Phase 5 Fire, Smoke, Embers & Cluster Lighting ── */}
           <FireSimulationVisuals />

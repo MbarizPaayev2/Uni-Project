@@ -236,11 +236,11 @@ export const ForestTerrain: React.FC = () => {
     const pos = geom.getAttribute('position') as BufferAttribute;
     const colors = new Float32Array(pos.count * 3);
 
-    const canopyDuff = new Color('#5c5238');
-    const clearingGrass = new Color('#7e894c');
-    const valleyMoss = new Color('#536b41');
-    const slopeScree = new Color('#8a8272');
-    const outerFade = new Color('#4e5d47');
+    const canopyDuff = new Color('#413c26');
+    const clearingGrass = new Color('#717e43');
+    const valleyMoss = new Color('#3b5530');
+    const slopeScree = new Color('#7d7768');
+    const outerFade = new Color('#3d4e38');
     const temp = new Color();
 
     for (let i = 0; i < pos.count; i++) {

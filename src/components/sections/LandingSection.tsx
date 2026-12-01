@@ -5,7 +5,7 @@ import type { SectionId } from '@/types';
 import { Button } from '@/components/ui/Button';
 import { ArrowRightIcon } from '@/components/ui/Icons';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
-import { getGsapWithScrollTrigger } from '@/lib/gsap';
+import { useCinematicStore } from '@/store/cinematicStore';
 
 export interface LandingSectionProps {
   onNavigate: (id: SectionId) => void;
@@ -18,6 +18,8 @@ export const LandingSection: React.FC<LandingSectionProps> = ({
 }) => {
   const rootRef = useRef<HTMLElement>(null);
   const reducedMotion = useReducedMotion();
+  const cinematicStatus = useCinematicStore((s) => s.status);
+  const replayIntro = useCinematicStore((s) => s.replayIntro);
   const [introPlaying, setIntroPlaying] = useState(false);
   const [showSkip, setShowSkip] = useState(false);
   const tlRef = useRef<gsap.core.Timeline | null>(null);
@@ -26,63 +28,16 @@ export const LandingSection: React.FC<LandingSectionProps> = ({
     const el = rootRef.current;
     if (!el) return;
 
-    if (reducedMotion) {
+    // Never run a secondary fading intro while the 3D cinematic story is playing,
+    // or right after skipping/completing so Hero copy is immediately readable (opacity: 1).
+    if (cinematicStatus === 'PLAYING' || reducedMotion || replayNonce >= 0) {
+      tlRef.current?.kill();
+      tlRef.current = null;
       setIntroPlaying(false);
       setShowSkip(false);
       return;
     }
-
-    const { gsap } = getGsapWithScrollTrigger();
-    let skipTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const ctx = gsap.context(() => {
-      setIntroPlaying(true);
-      setShowSkip(false);
-
-      // Phase 1 Part 4 §11.6: expose skip prompt if entrance is active
-      skipTimer = setTimeout(() => setShowSkip(true), 250);
-
-      const tl = gsap.timeline({
-        defaults: { ease: 'power2.out' },
-        onComplete: () => {
-          setIntroPlaying(false);
-          setShowSkip(false);
-        },
-      });
-      tlRef.current = tl;
-
-      tl.fromTo(
-        '[data-hero-meta]',
-        { y: 10, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.35, clearProps: 'transform,opacity' }
-      )
-        .fromTo(
-          '[data-hero-title]',
-          { y: 16, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.45, clearProps: 'transform,opacity' },
-          '-=0.2'
-        )
-        .fromTo(
-          '[data-hero-sub]',
-          { y: 12, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.4, clearProps: 'transform,opacity' },
-          '-=0.25'
-        )
-        .fromTo(
-          '[data-hero-cta]',
-          { y: 10, opacity: 0 },
-          { y: 0, opacity: 1, duration: 0.35, clearProps: 'transform,opacity' },
-          '-=0.25'
-        );
-    }, rootRef);
-
-    return () => {
-      if (skipTimer) clearTimeout(skipTimer);
-      tlRef.current?.kill();
-      tlRef.current = null;
-      ctx.revert();
-    };
-  }, [reducedMotion, replayNonce]);
+  }, [reducedMotion, replayNonce, cinematicStatus]);
 
   const handleSkip = useCallback(() => {
     tlRef.current?.progress(1);
@@ -106,7 +61,10 @@ export const LandingSection: React.FC<LandingSectionProps> = ({
     <section
       ref={rootRef}
       id="landing"
-      className="relative min-h-[100svh] w-full flex flex-col justify-between pt-20 pb-10 px-4 sm:px-8 lg:px-14 overflow-hidden"
+      className={[
+        'relative min-h-[100svh] w-full flex flex-col justify-between pt-20 pb-10 px-4 sm:px-8 lg:px-14 overflow-hidden transition-opacity duration-700',
+        cinematicStatus === 'PLAYING' ? 'opacity-0 pointer-events-none' : 'opacity-100',
+      ].join(' ')}
     >
       {/* ── Layered Atmospheric Backdrop over SceneCanvas ── */}
       <div
@@ -220,6 +178,14 @@ export const LandingSection: React.FC<LandingSectionProps> = ({
               onClick={() => onNavigate('simulation')}
             >
               3D Simulyasiya Məkanına Keç
+            </Button>
+            <Button
+              variant="ghost"
+              size="lg"
+              onClick={replayIntro}
+              data-testid="landing-replay-intro-btn"
+            >
+              3D Hekayəni Təkrarla
             </Button>
           </div>
         </div>

@@ -7,25 +7,19 @@ import { Vector3 } from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { useCinematicStore } from '@/store/cinematicStore';
 import { useSimulationStore } from '@/store/simulationStore';
+import {
+  DEFAULT_CAMERA_POSITION,
+  DEFAULT_CAMERA_TARGET,
+} from './cameraConstants';
+
+export { DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET };
 
 export interface CameraRigProps {
   enableOrbitControls: boolean;
   enableZoom: boolean;
 }
-
-// Scenic foreground clearing vista overlooking dense forested hills & distant ridges
-export const DEFAULT_CAMERA_POSITION: [number, number, number] = [
-  -14,
-  sampleTerrainHeight(-14, 134) + 15,
-  134,
-];
-
-export const DEFAULT_CAMERA_TARGET: [number, number, number] = [
-  10,
-  sampleTerrainHeight(10, -48) + 9,
-  -48,
-];
 
 export const CameraRig: React.FC<CameraRigProps> = ({
   enableOrbitControls,
@@ -37,6 +31,8 @@ export const CameraRig: React.FC<CameraRigProps> = ({
   const initializedRef = useRef(false);
   const persistedTargetRef = useRef(new Vector3(...DEFAULT_CAMERA_TARGET));
   const cameraFocus = useSimulationStore((s) => s.cameraFocus);
+  const cinematicActive = useCinematicStore((s) => s.status === 'PLAYING');
+  const prevCinematicActiveRef = useRef(cinematicActive);
   const lastFocusNonceRef = useRef(0);
   const focusAnimRef = useRef<{
     startPos: Vector3;
@@ -84,17 +80,28 @@ export const CameraRig: React.FC<CameraRigProps> = ({
     };
   }, [cameraFocus, camera, reducedMotion]);
 
-  // Restore last orbited target cleanly whenever OrbitControls mounts
+  // Restore last orbited target cleanly whenever OrbitControls mounts or intro hands off
+  useEffect(() => {
+    if (prevCinematicActiveRef.current && !cinematicActive) {
+      persistedTargetRef.current.set(...DEFAULT_CAMERA_TARGET);
+      camera.position.set(...DEFAULT_CAMERA_POSITION);
+      camera.lookAt(persistedTargetRef.current);
+      focusAnimRef.current = null;
+    }
+    prevCinematicActiveRef.current = cinematicActive;
+  }, [cinematicActive, camera]);
+
   useEffect(() => {
     const controls = controlsRef.current;
-    if (enableOrbitControls && controls) {
+    if (enableOrbitControls && controls && !cinematicActive) {
       controls.target.copy(persistedTargetRef.current);
       controls.update();
     }
-  }, [enableOrbitControls]);
+  }, [enableOrbitControls, cinematicActive]);
 
   // Prevent camera clipping below terrain floor & advance smooth non-blocking focus glides
   useFrame((_, delta) => {
+    if (cinematicActive) return;
     const anim = focusAnimRef.current;
     if (anim) {
       anim.progress = Math.min(1, anim.progress + Math.min(0.06, delta) / 0.85);
@@ -122,7 +129,7 @@ export const CameraRig: React.FC<CameraRigProps> = ({
     }
   });
 
-  if (!enableOrbitControls) return null;
+  if (!enableOrbitControls || cinematicActive) return null;
 
   return (
     <OrbitControls

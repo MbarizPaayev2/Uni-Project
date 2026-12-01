@@ -212,6 +212,7 @@ export class FireSimulationEngine {
     }
 
     const rMax = Math.max(0, Math.min(3, Math.floor(radiusCells)));
+    const coreRadius = rMax >= 2 ? 1.15 : 0.65;
     for (let dr = -rMax; dr <= rMax; dr++) {
       for (let dc = -rMax; dc <= rMax; dc++) {
         const nr = row + dr;
@@ -223,7 +224,7 @@ export class FireSimulationEngine {
         const idx = nr * GRID_SIZE + nc;
         if (this.stage[idx] === STAGE_BURNED) continue;
 
-        if (dist <= 0.6) {
+        if (dist <= coreRadius) {
           this.stage[idx] = STAGE_BURNING;
           this.heat[idx] = 1.0;
           this.intensity[idx] = Math.max(this.intensity[idx], 0.58 + this.initialFuel[idx] * 0.25);
@@ -539,20 +540,25 @@ export class FireSimulationEngine {
           }
         }
 
-        // Long-range wind-driven ember spotting (only at high wind & strong crown intensity)
-        if (windNorm > 0.32 && curIntensity > 0.72) {
+        // Long-range wind-driven ember spotting (realistically scaled at strong wind & hot crowns)
+        if (windNorm > 0.42 && curIntensity > 0.78) {
           const spotRoll = deterministicCellRand(this.seed, this.tickNumber, idx, 91);
-          if (spotRoll < windNorm * curIntensity * 0.032) {
-            const hopDist = 2 + Math.floor(deterministicCellRand(this.seed, this.tickNumber, idx, 92) * 3.2 * windNorm);
-            const jitterX = (deterministicCellRand(this.seed, this.tickNumber, idx, 93) - 0.5) * 1.2;
-            const jitterZ = (deterministicCellRand(this.seed, this.tickNumber, idx, 94) - 0.5) * 1.2;
+          const spotChance = (windNorm - 0.35) * curIntensity * 0.011;
+          if (spotRoll < spotChance) {
+            const hopDist = 2 + Math.floor(deterministicCellRand(this.seed, this.tickNumber, idx, 92) * 2.5 * windNorm);
+            const jitterX = (deterministicCellRand(this.seed, this.tickNumber, idx, 93) - 0.5) * 1.1;
+            const jitterZ = (deterministicCellRand(this.seed, this.tickNumber, idx, 94) - 0.5) * 1.1;
             const targetCol = Math.round(col + wind.vec.x * hopDist + jitterX);
             const targetRow = Math.round(row + wind.vec.z * hopDist + jitterZ);
             if (targetCol >= 0 && targetCol < GRID_SIZE && targetRow >= 0 && targetRow < GRID_SIZE) {
+              // Check midpoint cell so wide cleared firebreaks intercept low blowing sparks cleanly
+              const midCol = Math.round((col + targetCol) * 0.5);
+              const midRow = Math.round((row + targetRow) * 0.5);
+              const midIdx = midRow * GRID_SIZE + midCol;
               const sIdx = targetRow * GRID_SIZE + targetCol;
-              if (this.stage[sIdx] < STAGE_BURNING) {
-                const spotBarrier = this.firebreak[sIdx] ? 0.12 : 1 - this.waterCooling[sIdx] * 0.85;
-                this.heatDelta[sIdx] += 0.48 * weatherMult * spotBarrier;
+              if (this.stage[sIdx] < STAGE_BURNING && !this.firebreak[midIdx]) {
+                const spotBarrier = this.firebreak[sIdx] ? 0.08 : 1 - this.waterCooling[sIdx] * 0.85;
+                this.heatDelta[sIdx] += 0.38 * weatherMult * spotBarrier;
               }
             }
           }

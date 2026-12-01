@@ -54,8 +54,8 @@ export interface ForestLayoutData {
 
 export const PRESET_FRACTIONS: Record<QualityPreset, number> = {
   high: 1.0,
-  medium: 0.62,
-  low: 0.34,
+  medium: 0.72,
+  low: 0.5,
 };
 
 let cachedLayout: ForestLayoutData | null = null;
@@ -109,18 +109,24 @@ function generateForestLayout(): ForestLayoutData {
   const rocks: PropInstanceRecord[] = [];
   const logs: PropInstanceRecord[] = [];
 
-  // Spatial occupancy hash (cell = 8m) prevents overlapping tree trunks
-  const spacingCell = 8;
+  // Spatial occupancy hash (cell = 5m) supports tight multi-story dense conifer clusters
+  const spacingCell = 5;
   const gridDim = Math.ceil((WORLD_HALF_SIZE * 2) / spacingCell);
-  const occupied = new Map<number, Array<{ x: number; z: number; minDist: number }>>();
+  const occupiedOverstory = new Map<number, Array<{ x: number; z: number; minDist: number }>>();
+  const occupiedSapling = new Map<number, Array<{ x: number; z: number; minDist: number }>>();
 
-  const canPlaceTree = (x: number, z: number, minDist: number): boolean => {
+  const canPlaceInMap = (
+    map: Map<number, Array<{ x: number; z: number; minDist: number }>>,
+    x: number,
+    z: number,
+    minDist: number
+  ): boolean => {
     const gx = Math.floor((x + WORLD_HALF_SIZE) / spacingCell);
     const gz = Math.floor((z + WORLD_HALF_SIZE) / spacingCell);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const key = (gz + dz) * gridDim + (gx + dx);
-        const bucket = occupied.get(key);
+        const bucket = map.get(key);
         if (!bucket) continue;
         for (const other of bucket) {
           const req = Math.max(minDist, other.minDist);
@@ -133,30 +139,36 @@ function generateForestLayout(): ForestLayoutData {
     return true;
   };
 
-  const registerTree = (x: number, z: number, minDist: number) => {
+  const registerInMap = (
+    map: Map<number, Array<{ x: number; z: number; minDist: number }>>,
+    x: number,
+    z: number,
+    minDist: number
+  ) => {
     const gx = Math.floor((x + WORLD_HALF_SIZE) / spacingCell);
     const gz = Math.floor((z + WORLD_HALF_SIZE) / spacingCell);
     const key = gz * gridDim + gx;
-    const list = occupied.get(key) ?? [];
+    const list = map.get(key) ?? [];
     list.push({ x, z, minDist });
-    occupied.set(key, list);
+    map.set(key, list);
   };
 
-  // Dense jittered candidate sweep across [-980..+980] avoiding strict rows
-  const step = 10.2;
-  const maxTrees = 11500;
+  // Pass 1: Dense jittered candidate sweep across [-980..+980] (~98,000 candidates)
+  const step = 6.2;
+  const maxOverstory = 23500;
+  const maxTreesTotal = 32000;
   const candidates: Array<{ x: number; z: number }> = [];
 
   for (let z = -975; z <= 975; z += step) {
     for (let x = -975; x <= 975; x += step) {
       candidates.push({
-        x: x + (rng() - 0.5) * step * 1.45,
-        z: z + (rng() - 0.5) * step * 1.45,
+        x: x + (rng() - 0.5) * step * 1.55,
+        z: z + (rng() - 0.5) * step * 1.55,
       });
     }
   }
 
-  // Fisher-Yates shuffle candidates so density masks + slicing distribute evenly
+  // Fisher-Yates shuffle candidates so density zones & preset slicing distribute seamlessly
   for (let i = candidates.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
@@ -166,37 +178,38 @@ function generateForestLayout(): ForestLayoutData {
   const dummyQuat = new Quaternion();
   const dummyScale = new Vector3();
 
+  // Layer A: Dense Overstory & Mid-Story Forest Canopy (23,500 mature trees)
   for (const pt of candidates) {
-    if (rawTrees.length >= maxTrees) break;
+    if (rawTrees.length >= maxOverstory) break;
 
     const x = Math.max(-980, Math.min(980, pt.x));
     const z = Math.max(-980, Math.min(980, pt.z));
-    const density = sampleForestDensityMask(x, z);
+    const slope = sampleTerrainSlopeDegrees(x, z);
+    if (slope > 35) continue;
 
-    // Organic clearing/edge dropoff
-    if (density < 0.2 || rng() > Math.min(0.95, density * 1.12)) continue;
+    const density = sampleForestDensityMask(x, z, slope);
+    if (density < 0.14 || rng() > Math.min(0.98, 0.28 + density * 0.82)) continue;
 
-    const minSpacing = density > 0.65 ? 4.8 : 6.4;
-    if (!canPlaceTree(x, z, minSpacing)) continue;
+    // Tighter organic cluster spacing in thick woodland; wider only near glade margins
+    const minSpacing = density > 0.78 ? 2.7 : density > 0.52 ? 3.4 : 4.3;
+    if (!canPlaceInMap(occupiedOverstory, x, z, minSpacing)) continue;
 
     const y = sampleTerrainHeight(x, z);
-    const slope = sampleTerrainSlopeDegrees(x, z);
-    if (slope > 33) continue;
 
     const archetype = pickArchetype(y, slope, density, rng());
     const scaleBase =
       archetype === 'youngTree'
-        ? 0.8 + rng() * 0.52
-        : 0.9 + rng() * 0.6 + density * 0.18;
-    const scaleXZ = scaleBase * (0.86 + rng() * 0.28);
-    const scaleY = scaleBase * (0.9 + rng() * 0.25);
+        ? 0.85 + rng() * 0.58
+        : 0.98 + rng() * 0.65 + density * 0.24;
+    const scaleXZ = scaleBase * (1.05 + rng() * 0.44);
+    const scaleY = scaleBase * (0.92 + rng() * 0.34);
     const rotY = rng() * Math.PI * 2;
-    const tiltX = (rng() - 0.5) * 0.055;
-    const tiltZ = (rng() - 0.5) * 0.055;
+    const tiltX = (rng() - 0.5) * 0.06;
+    const tiltZ = (rng() - 0.5) * 0.06;
 
-    registerTree(x, z, minSpacing);
+    registerInMap(occupiedOverstory, x, z, minSpacing);
 
-    // Slightly embed base into slope (-0.28m) so uphill/downhill trunk collars never float
+    // Slightly embed base into slope so uphill/downhill trunk collars never float
     const groundY = y - Math.min(0.45, (slope / 45) * 0.45);
     dummyPos.set(x, groundY, z);
     dummyQuat.setFromAxisAngle(new Vector3(0, 1, 0), rotY);
@@ -228,8 +241,85 @@ function generateForestLayout(): ForestLayoutData {
     });
   }
 
+  // Layer B: Multi-Story Understory Young Trees & Dense Pine Thickets (+8,500 mid-low trees)
+  for (let i = candidates.length - 1; i >= 0 && rawTrees.length < maxTreesTotal; i--) {
+    const pt = candidates[i];
+    const x = Math.max(-980, Math.min(980, pt.x + (rng() - 0.5) * 3.8));
+    const z = Math.max(-980, Math.min(980, pt.z + (rng() - 0.5) * 3.8));
+    const slope = sampleTerrainSlopeDegrees(x, z);
+    if (slope > 34) continue;
+
+    const density = sampleForestDensityMask(x, z, slope);
+    if (density < 0.25 || rng() > Math.min(0.9, density * 0.92)) continue;
+
+    if (!canPlaceInMap(occupiedOverstory, x, z, 1.45)) continue;
+    if (!canPlaceInMap(occupiedSapling, x, z, 1.95)) continue;
+
+    const y = sampleTerrainHeight(x, z);
+
+    const rArch = rng();
+    const archetype: TreeArchetype =
+      rArch < 0.6 ? 'youngTree' : rArch < 0.85 ? 'densePine' : 'broadleaf';
+    const scaleBase =
+      archetype === 'youngTree' ? 0.65 + rng() * 0.55 : 0.6 + rng() * 0.45;
+    const scaleXZ = scaleBase * (0.95 + rng() * 0.35);
+    const scaleY = scaleBase * (0.85 + rng() * 0.3);
+    const rotY = rng() * Math.PI * 2;
+    const tiltX = (rng() - 0.5) * 0.08;
+    const tiltZ = (rng() - 0.5) * 0.08;
+
+    registerInMap(occupiedSapling, x, z, 1.95);
+
+    const groundY = y - Math.min(0.45, (slope / 45) * 0.45);
+    dummyPos.set(x, groundY, z);
+    dummyQuat.setFromAxisAngle(new Vector3(0, 1, 0), rotY);
+    const leanQuat = new Quaternion().setFromUnitVectors(
+      new Vector3(0, 1, 0),
+      new Vector3(tiltX, 1, tiltZ).normalize()
+    );
+    dummyQuat.premultiply(leanQuat);
+    dummyScale.set(scaleXZ, scaleY, scaleXZ);
+
+    const matrix = new Matrix4().compose(dummyPos, dummyQuat, dummyScale);
+    const grid = worldToGrid(x, z);
+
+    rawTrees.push({
+      archetype,
+      x,
+      y: groundY,
+      z,
+      scaleY,
+      scaleXZ,
+      rotY,
+      tiltX,
+      tiltZ,
+      tint: buildTreeTint(archetype, rng),
+      cellCol: grid.col,
+      cellRow: grid.row,
+      cellIndex: grid.cellIndex,
+      matrix,
+    });
+  }
+
+  // Interleaved Fisher-Yates shuffle, then prioritize central visual basin trees (~600m radius)
+  // in the early array slots so Medium & Low presets keep lush dense stands near the camera
+  for (let i = rawTrees.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [rawTrees[i], rawTrees[j]] = [rawTrees[j], rawTrees[i]];
+  }
+  const lowBand: typeof rawTrees = [];
+  const highBand: typeof rawTrees = [];
+  for (let i = 0; i < rawTrees.length; i++) {
+    const t = rawTrees[i];
+    const rSq = t.x * t.x + t.z * t.z;
+    const keepInLow = rSq < 580 * 580 ? rng() < 0.78 : rng() < 0.28;
+    if (keepInLow) lowBand.push(t);
+    else highBand.push(t);
+  }
+  const orderedTrees = lowBand.concat(highBand);
+
   // Build final indexed arrays & cell -> tree index map (for Phase 5 sync)
-  const trees: TreeInstanceRecord[] = rawTrees.map((t, index) => ({
+  const trees: TreeInstanceRecord[] = orderedTrees.map((t, index) => ({
     ...t,
     index,
   }));
@@ -255,7 +345,7 @@ function generateForestLayout(): ForestLayoutData {
   }
 
   // Rocks & boulders: cluster along steeper slopes, ridges & clearing borders
-  for (let i = 0; i < 3600 && rocks.length < 1180; i++) {
+  for (let i = 0; i < 6500 && rocks.length < 2400; i++) {
     const x = (rng() - 0.5) * 1940;
     const z = (rng() - 0.5) * 1940;
     const slope = sampleTerrainSlopeDegrees(x, z);
@@ -288,7 +378,7 @@ function generateForestLayout(): ForestLayoutData {
   const up = new Vector3(0, 1, 0);
   const surfNorm = new Vector3();
 
-  for (let i = 0; i < 2000 && logs.length < 480; i++) {
+  for (let i = 0; i < 5200 && logs.length < 1400; i++) {
     const x = (rng() - 0.5) * 1880;
     const z = (rng() - 0.5) * 1880;
     const slope = sampleTerrainSlopeDegrees(x, z);

@@ -1,27 +1,23 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { Html, Line } from '@react-three/drei';
 import {
-  AdditiveBlending,
-  BufferAttribute,
-  BufferGeometry,
   DoubleSide,
   Group,
   InstancedMesh,
-  Line as ThreeLine,
-  LineBasicMaterial,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
+  PlaneGeometry,
   Quaternion,
   RingGeometry,
-  SphereGeometry,
   Vector3,
 } from 'three';
 import { CELL_SIZE_METERS, gridToWorldCenter } from '@/lib/worldGrid';
 import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { getSmokeSpriteTexture } from '@/r3f/fire/fireTextures';
 import { computeFirebreakLineCells } from '@/scenarios/engine';
 import type { ScenarioZone, ZoneTelemetrySnapshot } from '@/scenarios/types';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
@@ -156,7 +152,7 @@ const ZoneOverlayItem: React.FC<ZoneOverlayItemProps> = ({ zone, telemetry }) =>
       <Html
         position={labelPos}
         center
-        distanceFactor={340}
+        distanceFactor={195}
         style={{ pointerEvents: 'none', userSelect: 'none' }}
       >
         <div
@@ -183,49 +179,37 @@ export const ScenarioVisuals3D: React.FC = () => {
   const zoneTelemetry = useScenarioStore((s) => s.zoneTelemetry);
   const activeTool = useScenarioStore((s) => s.activeTool);
   const firebreakHasAnchor = useScenarioStore((s) => s.firebreakHasAnchor);
+  const windDirection = useSimulationStore((s) => s.params.windDirection);
+  const { camera } = useThree();
 
   const cursorGroupRef = useRef<Group | null>(null);
   const cursorRingRef = useRef<Mesh | null>(null);
   const cursorInnerRef = useRef<Mesh | null>(null);
   const anchorMarkerRef = useRef<Mesh | null>(null);
   const waterMistRef = useRef<InstancedMesh | null>(null);
+  const [previewPts, setPreviewPts] = React.useState<Array<[number, number, number]>>([]);
 
   const isScenarioVisible = phase !== 'IDLE' && Boolean(activeScenario);
   const isToolInteractive =
     (phase === 'ACTIVE' || phase === 'OBJECTIVE_COMPLETED') && activeTool !== 'NONE';
 
-  // Terrain-conforming dynamic preview line object updated cleanly in useFrame
-  const { previewLineObj, previewLineGeometry, previewLineMat } = useMemo(() => {
-    const geom = new BufferGeometry();
-    const maxPts = 128;
-    geom.setAttribute('position', new BufferAttribute(new Float32Array(maxPts * 3), 3));
-    geom.setDrawRange(0, 0);
-    const mat = new LineBasicMaterial({ color: '#fbbf24' });
-    const lineObj = new ThreeLine(geom, mat);
-    lineObj.visible = false;
-    lineObj.frustumCulled = false;
-    return {
-      previewLineObj: lineObj,
-      previewLineGeometry: geom,
-      previewLineMat: mat,
-    };
-  }, []);
-
-  const mistSphereGeo = useMemo(() => new SphereGeometry(1, 10, 8), []);
+  const smokeTexture = useMemo(() => getSmokeSpriteTexture(), []);
+  const mistBillboardGeo = useMemo(() => new PlaneGeometry(1, 1), []);
   const mistMat = useMemo(
     () =>
       new MeshBasicMaterial({
-        color: '#bae6fd',
+        map: smokeTexture,
+        color: '#e0f2fe',
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.42,
         depthWrite: false,
-        blending: AdditiveBlending,
+        alphaTest: 0.01,
       }),
-    []
+    [smokeTexture]
   );
 
   const cursorRingGeo = useMemo(
-    () => new RingGeometry(0.86, 1.0, CURSOR_RING_SEGMENTS),
+    () => new RingGeometry(0.972, 1.0, CURSOR_RING_SEGMENTS),
     []
   );
   const dummyMat = useMemo(() => new Matrix4(), []);
@@ -236,13 +220,11 @@ export const ScenarioVisuals3D: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      previewLineGeometry.dispose();
-      previewLineMat.dispose();
-      mistSphereGeo.dispose();
+      mistBillboardGeo.dispose();
       mistMat.dispose();
       cursorRingGeo.dispose();
     };
-  }, [previewLineGeometry, previewLineMat, mistSphereGeo, mistMat, cursorRingGeo]);
+  }, [mistBillboardGeo, mistMat, cursorRingGeo]);
 
   useFrame(({ clock }) => {
     const ringMesh = cursorRingRef.current;
@@ -287,38 +269,34 @@ export const ScenarioVisuals3D: React.FC = () => {
       const sig = `${anchor.col},${anchor.row}->${hover.col},${hover.row}`;
       if (sig !== lastPreviewSignatureRef.current) {
         lastPreviewSignatureRef.current = sig;
-        const windDir = useSimulationStore.getState().params.windDirection;
         const cells = computeFirebreakLineCells(
           anchor.col,
           anchor.row,
           hover.col,
           hover.row,
-          windDir,
+          windDirection,
           activeScenario?.resources.firebreakWidthCells ?? 1
         );
-        const posAttr = previewLineGeometry.getAttribute('position') as BufferAttribute;
-        const count = Math.min(126, cells.length);
-        for (let i = 0; i < count; i++) {
+        const pts: Array<[number, number, number]> = [];
+        for (let i = 0; i < Math.min(100, cells.length); i++) {
           const w = gridToWorldCenter(cells[i].col, cells[i].row);
-          const wy = sampleTerrainHeight(w.x, w.z) + 0.85;
-          posAttr.setXYZ(i, w.x, wy, w.z);
+          pts.push([w.x, sampleTerrainHeight(w.x, w.z) + 1.0, w.z]);
         }
-        posAttr.needsUpdate = true;
-        previewLineGeometry.setDrawRange(0, count);
+        setPreviewPts(pts);
       }
-      previewLineObj.visible = true;
-    } else {
-      previewLineObj.visible = false;
+    } else if (lastPreviewSignatureRef.current !== '') {
       lastPreviewSignatureRef.current = '';
+      setPreviewPts([]);
     }
 
-    // 3. Transient 3D Water Spray & Steam Cloud Bursts
+    // 3. Soft camera-facing Water Spray & Steam Cloud Plumes (zero terrain polygon clipping)
     const mistInst = waterMistRef.current;
     if (mistInst) {
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const bursts = fireRuntimeState.waterBursts;
       let activeCount = 0;
-      const puffsPerBurst = 7;
+      const puffsPerBurst = 9;
+      dummyQuat.copy(camera.quaternion);
 
       for (let b = bursts.length - 1; b >= 0; b--) {
         const burst = bursts[b];
@@ -331,13 +309,13 @@ export const ScenarioVisuals3D: React.FC = () => {
         const fade = Math.sin(t * Math.PI);
         for (let k = 0; k < puffsPerBurst && activeCount < 96; k++) {
           const ang = (k / puffsPerBurst) * Math.PI * 2 + burst.id;
-          const r = burst.radiusMeters * (0.2 + t * 0.55) * (k === 0 ? 0.1 : 0.72);
+          const r = burst.radiusMeters * (0.15 + t * 0.6) * (k === 0 ? 0.1 : 0.72);
           const wx = burst.x + Math.cos(ang) * r;
           const wz = burst.z + Math.sin(ang) * r;
-          const wy = sampleTerrainHeight(wx, wz) + 1.8 + t * (9 + (k % 3) * 3);
-          const sc = (5 + t * 11) * Math.max(0.15, fade);
+          const wy = sampleTerrainHeight(wx, wz) + 5.0 + t * (12 + (k % 3) * 3.5);
+          const sc = (11 + t * 18) * Math.max(0.2, fade);
           dummyPos.set(wx, wy, wz);
-          dummyScale.set(sc * 1.15, sc * 0.75, sc * 1.15);
+          dummyScale.set(sc, sc * 0.85, 1);
           dummyMat.compose(dummyPos, dummyQuat, dummyScale);
           mistInst.setMatrixAt(activeCount, dummyMat);
           activeCount++;
@@ -402,13 +380,22 @@ export const ScenarioVisuals3D: React.FC = () => {
         <meshBasicMaterial color="#f59e0b" transparent opacity={0.9} />
       </mesh>
 
-      {/* Terrain-hugging preview ribbon connecting Firebreak anchor -> cursor */}
-      <primitive object={previewLineObj} />
+      {/* Crisp Terrain-hugging dashed preview ribbon connecting Firebreak anchor -> cursor */}
+      {previewPts.length >= 2 && (
+        <Line
+          points={previewPts}
+          color="#fbbf24"
+          lineWidth={3.5}
+          dashed
+          dashSize={7}
+          gapSize={4}
+        />
+      )}
 
-      {/* Dynamic water spray / steam mist plumes */}
+      {/* Soft billboarded water spray & steam mist plumes */}
       <instancedMesh
         ref={waterMistRef}
-        args={[mistSphereGeo, mistMat, 96]}
+        args={[mistBillboardGeo, mistMat, 96]}
         visible={false}
         frustumCulled={false}
       />

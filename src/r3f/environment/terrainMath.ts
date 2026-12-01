@@ -171,36 +171,90 @@ export function sampleTerrainSlopeDegrees(x: number, z: number): number {
 }
 
 /**
- * Computes an organic forest density weight in [0, 1] for world (x, z).
- * Encodes natural meadows/clearings, steep scree exclusion, and foreground vista framing.
+ * Minimum distance from world (x, z) to the dirt forest access track centerline.
  */
-export function sampleForestDensityMask(x: number, z: number): number {
-  const warpX = fbm2D(x * 0.003 + 31.2, z * 0.003 - 12.8, 2) * 55;
-  const warpZ = fbm2D(x * 0.003 - 9.4, z * 0.003 + 24.1, 2) * 55;
+function distToForestRoadSegmentSq(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz || 1;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+  const qx = ax + t * dx;
+  const qz = az + t * dz;
+  return (px - qx) * (px - qx) + (pz - qz) * (pz - qz);
+}
 
-  // Large forest groves vs open mountain meadows
-  const macroMask = fbm2D((x + warpX) * 0.0028, (z + warpZ) * 0.0028, 3);
-  // Secondary medium clearings
-  const clearingNoise = fbm2D(
-    (x - warpZ * 0.5) * 0.007 + 44.1,
-    (z + warpX * 0.5) * 0.007 - 18.6,
+const ROAD_SPINE_WAYPOINTS: Array<[number, number]> = [
+  [-34, 178],
+  [-24, 146],
+  [-16, 122],
+  [-13.5, 106],
+  [-14.5, 92],
+];
+
+export function distanceToAccessRoadMeters(x: number, z: number): number {
+  if (x < -42 || x > -5 || z < 84 || z > 186) return 999;
+  let minSq = 1e9;
+  for (let i = 0; i < ROAD_SPINE_WAYPOINTS.length - 1; i++) {
+    const [ax, az] = ROAD_SPINE_WAYPOINTS[i];
+    const [bx, bz] = ROAD_SPINE_WAYPOINTS[i + 1];
+    const dSq = distToForestRoadSegmentSq(x, z, ax, az, bx, bz);
+    if (dSq < minSq) minSq = dSq;
+  }
+  return Math.sqrt(minSq);
+}
+
+/**
+ * Computes an organic forest density weight in [0, 1] for world (x, z).
+ * Encodes continuous dense conifer/mixed forests, thicker woodland clusters,
+ * rare small mountain glades, steep rocky scree thinning, and the compact
+ * picnic clearing [x:4, z:98] + forest access road corridor.
+ */
+export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDeg?: number): number {
+  const warpX = fbm2D(x * 0.003 + 31.2, z * 0.003 - 12.8, 2) * 48;
+  const warpZ = fbm2D(x * 0.003 - 9.4, z * 0.003 + 24.1, 2) * 48;
+
+  // Dense woodland groves shifting smoothly between heavy timber and deep thickets
+  const macroMask = fbm2D((x + warpX) * 0.0032, (z + warpZ) * 0.0032, 3);
+  // Only rare tight natural glades (eliminates bare pasture fields)
+  const gladeNoise = fbm2D(
+    (x - warpZ * 0.5) * 0.009 + 44.1,
+    (z + warpX * 0.5) * 0.009 - 18.6,
     2
   );
 
-  // Compact foreground vista opening around [x: 4, z: 98] so foreground trees frame the left/right edges
-  // while opening an unobstructed corridor toward sunlit midground hillsides
-  const vistaRadius = Math.hypot((x - 4) * 1.15, (z - 98) * 0.9);
-  const vistaOpening = smoothstep(16, 46, vistaRadius);
+  // Compact intimate picnic glade around [x: 4, z: 96.5] (~12m clear core, densely forested rim by 19m)
+  let picnicClearMask = 1;
+  if (x > -20 && x < 28 && z > 72 && z < 120) {
+    const gladeRadius = Math.hypot((x - 4) * 0.96, (z - 96.5) * 1.04);
+    picnicClearMask = smoothstep(11.5, 18.5, gladeRadius);
+  }
 
-  // Secondary organic glades scattered across the 2km world
-  const slope = sampleTerrainSlopeDegrees(x, z);
-  const slopeSuitability = 1 - smoothstep(22, 36, slope);
+  // Keep curved forest access road corridor drivable while framing road tightly with trees
+  const roadDist = distanceToAccessRoadMeters(x, z);
+  const roadClearMask = roadDist < 8 ? smoothstep(3.6, 6.2, roadDist) : 1;
+
+  // Compact tripod & immediate forward sightline clearance at hero camera [-14, 134]
+  let camClearMask = 1;
+  if (x > -26 && x < 2 && z > 114 && z < 146) {
+    const camDist = Math.hypot((x + 12.2) * 0.92, (z - 127.5) * 0.92);
+    camClearMask = smoothstep(5.5, 11.4, camDist);
+  }
+
+  const slope = precomputedSlopeDeg ?? sampleTerrainSlopeDegrees(x, z);
+  const slopeSuitability = slope <= 26 ? 1 : 1 - smoothstep(26, 40, slope);
 
   let density =
-    0.58 +
-    macroMask * 0.55 +
-    (clearingNoise < -0.22 ? (clearingNoise + 0.22) * 1.9 : 0);
+    0.84 +
+    macroMask * 0.24 +
+    (gladeNoise < -0.48 ? (gladeNoise + 0.48) * 1.45 : 0);
 
-  density *= vistaOpening * slopeSuitability;
+  density *= picnicClearMask * roadClearMask * camClearMask * slopeSuitability;
   return Math.max(0, Math.min(1, density));
 }

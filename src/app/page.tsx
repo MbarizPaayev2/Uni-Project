@@ -16,8 +16,14 @@ import { SectionQuizFrame } from '@/components/sections/SectionQuizFrame';
 import { SectionConclusion } from '@/components/sections/SectionConclusion';
 import { useActiveSection } from '@/hooks/useActiveSection';
 import { useMobileDetect } from '@/hooks/useMobileDetect';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useSimulationWorker } from '@/hooks/useSimulationWorker';
+import { useScenarioRunner } from '@/scenarios/useScenarioRunner';
+import { useCinematicStore } from '@/store/cinematicStore';
+import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
+import { CinematicIntroOverlay } from '@/components/cinematic/CinematicIntroOverlay';
+import { ScenarioMissionOverlay } from '@/components/scenarios/ScenarioMissionOverlay';
 
 const SECTION_IDS: readonly SectionId[] = [
   'landing',
@@ -35,13 +41,32 @@ const SECTION_IDS: readonly SectionId[] = [
 export default function HomePage() {
   const { activeSection, scrollToSection } = useActiveSection(SECTION_IDS);
   const isMobile = useMobileDetect();
+  const reducedMotion = useReducedMotion();
   useSimulationWorker();
+  useScenarioRunner();
 
   const [orbitActive, setOrbitActive] = useState(false);
   const [replayNonce, setReplayNonce] = useState(0);
   const appliedMobilePresetRef = useRef(false);
 
   const ignitionMode = useSimulationStore((s) => s.ignitionMode);
+  const scenarioPhase = useScenarioStore((s) => s.phase);
+  const scenarioTool = useScenarioStore((s) => s.activeTool);
+  const cinematicStatus = useCinematicStore((s) => s.status);
+  const hasCompletedIntro = useCinematicStore((s) => s.hasCompletedOnce);
+  const isIntroPlaying = cinematicStatus === 'PLAYING';
+  const isScenarioStage = scenarioPhase !== 'IDLE';
+  const isScenarioInteractive =
+    scenarioPhase === 'BRIEFING' ||
+    scenarioPhase === 'ACTIVE' ||
+    scenarioPhase === 'OBJECTIVE_COMPLETED';
+
+  // Respect OS prefers-reduced-motion automatically on initial load
+  useEffect(() => {
+    if (reducedMotion && !hasCompletedIntro && cinematicStatus === 'PLAYING') {
+      useCinematicStore.getState().skipIntro();
+    }
+  }, [reducedMotion, hasCompletedIntro, cinematicStatus]);
 
   // Automatically select Low quality preset on mobile viewports (without disabling 3D forest)
   useEffect(() => {
@@ -52,36 +77,95 @@ export default function HomePage() {
   }, [isMobile]);
 
   // Release 3D pointer lock & ignition mode cleanly when navigating away from Simulation stage
+  const prevActiveSectionRef = useRef<SectionId>(activeSection);
   useEffect(() => {
-    if (activeSection !== 'simulation') {
+    const leftSimulation =
+      prevActiveSectionRef.current === 'simulation' && activeSection !== 'simulation';
+    prevActiveSectionRef.current = activeSection;
+
+    if (leftSimulation || isScenarioStage || isIntroPlaying) {
       if (orbitActive) setOrbitActive(false);
       if (ignitionMode) useSimulationStore.getState().setIgnitionMode(false);
     }
-  }, [activeSection, orbitActive, ignitionMode]);
+  }, [activeSection, orbitActive, ignitionMode, isScenarioStage, isIntroPlaying]);
+
+  // Keep scroll anchored smoothly onto #scenario when exiting operational mission stage
+  const prevScenarioStageRef = useRef(false);
+  useEffect(() => {
+    if (prevScenarioStageRef.current && !isScenarioStage) {
+      requestAnimationFrame(() => {
+        const el = document.getElementById('scenario');
+        if (el) el.scrollIntoView({ behavior: 'instant' as ScrollBehavior });
+      });
+    }
+    prevScenarioStageRef.current = isScenarioStage;
+  }, [isScenarioStage]);
+
+  // Prevent background page scroll during Cinematic Intro or active Scenario Mission HUD
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (isScenarioStage || isIntroPlaying) {
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = prevOverflow;
+      };
+    }
+  }, [isScenarioStage, isIntroPlaying]);
+
+  const handleNavigateSection = (id: SectionId) => {
+    if (isIntroPlaying) {
+      useCinematicStore.getState().skipIntro();
+    }
+    if (isScenarioStage && id !== 'scenario') {
+      useScenarioStore.getState().exitScenario();
+    }
+    scrollToSection(id);
+  };
 
   const handleReplayLanding = () => {
+    if (isScenarioStage) {
+      useScenarioStore.getState().exitScenario();
+    }
     scrollToSection('landing');
+    useCinematicStore.getState().replayIntro();
     setReplayNonce((n) => n + 1);
   };
 
-  const canOrbitCanvas = activeSection === 'simulation' && orbitActive;
-  const canInteractCanvas = activeSection === 'simulation' && (orbitActive || ignitionMode);
+  const canOrbitCanvas =
+    !isIntroPlaying &&
+    (((orbitActive && !isScenarioStage) || isScenarioInteractive));
+  const canInteractCanvas =
+    !isIntroPlaying &&
+    ((((orbitActive || ignitionMode) && !isScenarioStage) || isScenarioInteractive));
+  const showCrosshairCursor =
+    !isIntroPlaying &&
+    ((ignitionMode && !isScenarioStage) ||
+      (isScenarioInteractive && scenarioTool !== 'NONE'));
 
   return (
     <div className="relative min-h-screen bg-forest-950 text-text-primary">
-      {/* ── Fixed Top Navigation ── */}
-      <Navigation
-        currentSection={activeSection}
-        onSectionChange={scrollToSection}
-        onReplayLanding={handleReplayLanding}
-      />
+      {/* ── Fixed Top Navigation (Fades gently in after opening cinematic) ── */}
+      <div
+        className={
+          isIntroPlaying
+            ? 'opacity-0 pointer-events-none transition-opacity duration-500'
+            : 'opacity-100 transition-opacity duration-700'
+        }
+      >
+        <Navigation
+          currentSection={isScenarioStage ? 'scenario' : activeSection}
+          onSectionChange={handleNavigateSection}
+          onReplayLanding={handleReplayLanding}
+        />
+      </div>
 
       {/* ── Shared R3F 3D Forest & Fire Stage (Desktop + Adaptive Low-Preset Mobile) ── */}
       <div
         className={[
           'fixed inset-0 z-0',
           canInteractCanvas ? 'pointer-events-auto' : 'pointer-events-none',
-          ignitionMode && activeSection === 'simulation' ? 'cursor-crosshair' : '',
+          showCrosshairCursor ? 'cursor-crosshair' : '',
         ].join(' ')}
         aria-hidden={!canInteractCanvas}
       >
@@ -93,11 +177,27 @@ export default function HomePage() {
         </Suspense>
       </div>
 
+      {/* ── Opening 3D Cinematic Story Overlay (Minimal Skip/Mute + Closing Message) ── */}
+      <CinematicIntroOverlay />
+
+      {/* ── Phase 6 Operational Scenario Briefing / Active Mission HUD / Evaluation ── */}
+      <ScenarioMissionOverlay />
+
       {/* ── Foreground Experience Flow (Canonical 10 MVP Sections) ── */}
-      <main className="relative z-10 pointer-events-none">
-        <div className="pointer-events-auto">
+      <main
+        style={isScenarioStage ? { display: 'none' } : undefined}
+        className="relative z-10 pointer-events-none"
+        aria-hidden={isScenarioStage || isIntroPlaying}
+      >
+        <div
+          className={
+            isScenarioStage || isIntroPlaying
+              ? 'pointer-events-none'
+              : 'pointer-events-auto'
+          }
+        >
           <LandingSection
-            onNavigate={scrollToSection}
+            onNavigate={handleNavigateSection}
             replayNonce={replayNonce}
           />
           <SectionAIntro />
@@ -114,11 +214,11 @@ export default function HomePage() {
           onToggleOrbit={() => setOrbitActive((v) => !v)}
         />
 
-        <div className="pointer-events-auto">
+        <div className={isScenarioStage ? 'pointer-events-none' : 'pointer-events-auto'}>
           <SectionScenarioFrame />
           <SectionQuizFrame />
           <SectionConclusion
-            onNavigate={scrollToSection}
+            onNavigate={handleNavigateSection}
             onReplayLanding={handleReplayLanding}
           />
         </div>

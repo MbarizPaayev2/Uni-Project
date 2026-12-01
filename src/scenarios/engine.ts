@@ -73,12 +73,13 @@ export function computeFirebreakLineCells(
   const sy = startR < endR ? 1 : -1;
   let err = dx - dy;
 
-  const extraHalf = Math.max(0, Math.floor((widthCells - 1) / 2));
+  const minOffset = -Math.floor((widthCells - 1) / 2);
+  const maxOffset = Math.floor(widthCells / 2);
 
   // Standard integer Bresenham walk with bounded loop guard
   for (let steps = 0; steps < 400; steps++) {
-    for (let oy = -extraHalf; oy <= extraHalf; oy++) {
-      for (let ox = -extraHalf; ox <= extraHalf; ox++) {
+    for (let oy = minOffset; oy <= maxOffset; oy++) {
+      for (let ox = minOffset; ox <= maxOffset; ox++) {
         pushCell(x + ox, y + oy);
       }
     }
@@ -277,16 +278,26 @@ export function evaluateScenarioStep(
 
   const zoneTelemetry = computeZoneTelemetry(scenario, runtime, snapshot);
 
-  // Evaluate stabilization hold duration when fire is suppressed/contained
+  // Evaluate stabilization readiness only after initial progression & containment readiness
   const activeBurning = snapshot.metrics.activeBurningCount;
-  const stabilizedNow = activeBurning <= scenario.stabilizeMaxBurningCells;
+  const containmentDefs = scenario.objectives.filter(
+    (o) => o.kind === 'BUILD_CONTAINMENT'
+  );
+  const containmentReady =
+    containmentDefs.length === 0 ||
+    containmentDefs.every((def) => {
+      const zt = def.zoneId ? zoneTelemetry[def.zoneId] : undefined;
+      return (zt?.containmentPct ?? 0) >= (def.targetValue ?? 60);
+    });
+  const canCountStabilize = elapsedScenarioSeconds >= 8 && containmentReady;
+  const stabilizedNow = canCountStabilize && activeBurning <= scenario.stabilizeMaxBurningCells;
   const nextStabilizeTimerSeconds = stabilizedNow
     ? stabilizeTimerSeconds
     : 0;
   const stabilizeCompleted =
-    (activeBurning === 0 &&
-      (snapshot.metrics.burnedCount > 0 || elapsedScenarioSeconds >= 2)) ||
-    nextStabilizeTimerSeconds >= scenario.stabilizeHoldSeconds;
+    canCountStabilize &&
+    ((activeBurning === 0 && snapshot.metrics.burnedCount > 0) ||
+      nextStabilizeTimerSeconds >= scenario.stabilizeHoldSeconds);
 
   // Evaluate Events
   const newlyTriggeredEvents: ScenarioEventDef[] = [];
