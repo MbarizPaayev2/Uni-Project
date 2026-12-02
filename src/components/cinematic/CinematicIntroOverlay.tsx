@@ -22,8 +22,10 @@ export const CinematicIntroOverlay: React.FC = () => {
   const status = useCinematicStore((s) => s.status);
   const elapsedSec = useCinematicStore((s) => s.elapsedSec);
   const isMuted = useCinematicStore((s) => s.isMuted);
+  const volume = useCinematicStore((s) => s.volume);
   const skipIntro = useCinematicStore((s) => s.skipIntro);
   const toggleMute = useCinematicStore((s) => s.toggleMute);
+  const setVolume = useCinematicStore((s) => s.setVolume);
 
   // Support deterministic scrub inspection via custom event during active playback
   useEffect(() => {
@@ -132,7 +134,23 @@ export const CinematicIntroOverlay: React.FC = () => {
             'linear-gradient(to top, rgba(7,15,9,0.68) 0%, transparent 100%)',
         }}
       >
-        <div className="px-4 sm:px-8 pb-4 pt-6 flex items-center justify-end gap-2.5 pointer-events-auto">
+        <div className="px-4 sm:px-8 pb-4 pt-6 flex flex-wrap items-center justify-end gap-2.5 pointer-events-auto">
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-mono bg-[rgba(10,26,13,0.75)] border border-forest-600/60 text-text-secondary backdrop-blur-sm">
+            <span className="sr-only">Səs səviyyəsi</span>
+            <span>Səs</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={isMuted ? 0 : volume}
+              onChange={(e) => setVolume(Number(e.target.value))}
+              data-testid="cinematic-volume-slider"
+              aria-label="Səs səviyyəsi"
+              className="w-16 sm:w-20 accent-fire-500 cursor-pointer"
+            />
+          </label>
+
           <button
             type="button"
             onClick={toggleMute}

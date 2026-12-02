@@ -1,179 +1,43 @@
 // ============================================================
-// Detailed Procedural Vehicles for Cinematic Intro:
-//   - Family Estate SUV (extruded silhouette, inset glazing, roof pack)
-//   - Emergency Fire Engine (multi-bay pump cab, ladder, water turret, LED bar)
-//   - Firefighting Rescue Helicopter (lofted fuselage, canopy, tail rotor, skids,
-//     airfoil main rotor + blur disc, cable-rigged Bambi Water Bucket)
+// Realistic Cinematic Vehicles:
+//   - Family Outdoor Tourer Car (GLB sculpted chassis + 4 steering/rolling
+//     GLB wheels + metallic forest paint + roof expedition rack + dynamic lights)
+//   - Rescue Firefighting Helicopter (GLTF aerodynamic hull, weapon pods hidden,
+//     centered rotor hub + blur disc, tail fan, pendulum Bambi Water Bucket)
+//   - Multi-Contour Wildland Fire Engine (Extruded cab & arched rear wheel-well
+//     tank body, 6 real GLB wheels, multi-rung ladder, pump panel, LED bar)
 // ============================================================
 
 import {
-  BoxGeometry,
+  Box3,
   CylinderGeometry,
   DoubleSide,
   ExtrudeGeometry,
   Group,
   LatheGeometry,
+  Material,
   Mesh,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
+  Object3D,
   RingGeometry,
   Shape,
   SphereGeometry,
   TorusGeometry,
   Vector2,
+  Vector3,
 } from 'three';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { cloneIsolatedGLTF, loadCinematicGLTF } from './assetLoader';
 
-function createTireWithRim(
-  radius: number,
-  width: number,
-  wheelRimMat: MeshStandardMaterial,
-  rubberMat: MeshStandardMaterial
-): Group {
-  const wheel = new Group();
-  const tireGeo = new TorusGeometry(radius * 0.68, radius * 0.31, 10, 20);
-  tireGeo.rotateY(Math.PI / 2);
-  tireGeo.scale(width / (radius * 0.62), 1, 1);
-  const tire = new Mesh(tireGeo, rubberMat);
-  tire.castShadow = true;
-  wheel.add(tire);
-
-  const hubGeo = new CylinderGeometry(radius * 0.44, radius * 0.44, width * 0.72, 12);
-  hubGeo.rotateZ(Math.PI / 2);
-  const hub = new Mesh(hubGeo, wheelRimMat);
-  wheel.add(hub);
-
-  return wheel;
-}
-
-export interface SUVAssembly {
+export interface CarAssembly {
   root: Group;
-  wheels: Group[];
-  tailLightMat: MeshStandardMaterial;
+  chassisTiltGroup: Group;
+  wheelRollGroups: Group[];
+  frontSteerPivots: Group[];
   headLightMat: MeshStandardMaterial;
-}
-
-export function buildDetailedSUV(): SUVAssembly {
-  const root = new Group();
-  root.name = 'cinematic-family-suv';
-
-  const paintMat = new MeshStandardMaterial({
-    color: '#344955',
-    roughness: 0.32,
-    metalness: 0.55,
-  });
-  const trimMat = new MeshStandardMaterial({
-    color: '#1b1f23',
-    roughness: 0.78,
-    metalness: 0.15,
-  });
-  const glassMat = new MeshStandardMaterial({
-    color: '#182830',
-    roughness: 0.1,
-    metalness: 0.85,
-  });
-  const rubberMat = new MeshStandardMaterial({ color: '#17191a', roughness: 0.9 });
-  const alloyMat = new MeshStandardMaterial({
-    color: '#b8c4c9',
-    roughness: 0.25,
-    metalness: 0.85,
-  });
-  const headLightMat = new MeshStandardMaterial({
-    color: '#fff4d4',
-    emissive: '#ffe9aa',
-    emissiveIntensity: 0.4,
-    roughness: 0.2,
-  });
-  const tailLightMat = new MeshStandardMaterial({
-    color: '#991b1b',
-    emissive: '#ef4444',
-    emissiveIntensity: 0.4,
-    roughness: 0.25,
-  });
-
-  // 1. Extruded SUV body profile centered along Z length [-2.35..+2.35]
-  const side = new Shape();
-  side.moveTo(-2.25, 0.36);
-  side.lineTo(2.22, 0.36);
-  side.quadraticCurveTo(2.38, 0.42, 2.34, 0.88);
-  side.lineTo(2.16, 1.05);
-  side.lineTo(1.22, 1.15);
-  side.lineTo(0.65, 1.66); // A-pillar windshield slope
-  side.lineTo(-1.42, 1.66); // Roofline
-  side.lineTo(-2.08, 1.12); // D-pillar hatchback
-  side.lineTo(-2.32, 0.84);
-  side.closePath();
-
-  const bodyGeo = new ExtrudeGeometry(side, {
-    depth: 1.76,
-    bevelEnabled: true,
-    bevelThickness: 0.11,
-    bevelSize: 0.08,
-    bevelSegments: 3,
-  });
-  bodyGeo.translate(0, 0, -0.88);
-  bodyGeo.rotateY(-Math.PI / 2); // +Z is vehicle forward hood
-  bodyGeo.computeVertexNormals();
-  const body = new Mesh(bodyGeo, paintMat);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  root.add(body);
-
-  // Dark glass cabin inset wrapping windshield, side & rear windows
-  const cabinSide = new Shape();
-  cabinSide.moveTo(-1.86, 1.12);
-  cabinSide.lineTo(1.06, 1.14);
-  cabinSide.lineTo(0.56, 1.59);
-  cabinSide.lineTo(-1.35, 1.59);
-  cabinSide.closePath();
-  const glassGeo = new ExtrudeGeometry(cabinSide, {
-    depth: 1.82,
-    bevelEnabled: false,
-  });
-  glassGeo.translate(0, 0, -0.91);
-  glassGeo.rotateY(-Math.PI / 2);
-  const glass = new Mesh(glassGeo, glassMat);
-  root.add(glass);
-
-  // Lower rocker bumpers
-  const bumperGeo = new BoxGeometry(1.88, 0.24, 4.78);
-  const bumper = new Mesh(bumperGeo, trimMat);
-  bumper.position.set(0, 0.34, 0);
-  root.add(bumper);
-
-  // Roof rails & strapped expedition pack
-  const bagGeo = new BoxGeometry(1.1, 0.26, 1.45);
-  const bagMat = new MeshStandardMaterial({ color: '#8f4722', roughness: 0.82 });
-  const bag = new Mesh(bagGeo, bagMat);
-  bag.position.set(0, 1.86, -0.35);
-  bag.castShadow = true;
-  root.add(bag);
-
-  // Lights
-  const hlGeo = new BoxGeometry(0.32, 0.14, 0.08);
-  const hlL = new Mesh(hlGeo, headLightMat);
-  hlL.position.set(-0.66, 0.82, 2.38);
-  const hlR = hlL.clone();
-  hlR.position.x = 0.66;
-  const tlL = new Mesh(hlGeo, tailLightMat);
-  tlL.position.set(-0.66, 0.88, -2.36);
-  const tlR = tlL.clone();
-  tlR.position.x = 0.66;
-  root.add(hlL, hlR, tlL, tlR);
-
-  // 4 Articulated Wheels
-  const wheelCoords: Array<[number, number, number]> = [
-    [-0.92, 0.37, 1.42],
-    [0.92, 0.37, 1.42],
-    [-0.92, 0.37, -1.38],
-    [0.92, 0.37, -1.38],
-  ];
-  const wheels = wheelCoords.map(([x, y, z]) => {
-    const w = createTireWithRim(0.37, 0.24, alloyMat, rubberMat);
-    w.position.set(x, y, z);
-    root.add(w);
-    return w;
-  });
-
-  return { root, wheels, tailLightMat, headLightMat };
+  tailLightMat: MeshStandardMaterial;
+  wheelRadius: number;
 }
 
 export interface FireTruckAssembly {
@@ -182,166 +46,570 @@ export interface FireTruckAssembly {
   beaconRedMat: MeshStandardMaterial;
   beaconBlueMat: MeshStandardMaterial;
   hoseConnectorLocal: [number, number, number];
+  wheelRadius: number;
 }
 
-export function buildDetailedFireTruck(): FireTruckAssembly {
-  const root = new Group();
-  root.name = 'cinematic-fire-engine';
+export interface HelicopterAssembly {
+  root: Group;
+  mainRotorPivot: Group;
+  tailRotorPivot: Group;
+  bucketRigGroup: Group;
+  bellyDropOriginLocal: [number, number, number];
+}
 
-  const redBodyMat = new MeshStandardMaterial({
-    color: '#b91c1c',
-    roughness: 0.28,
-    metalness: 0.38,
+export interface LoadedVehicleFleet {
+  suv: CarAssembly;
+  truck1: FireTruckAssembly;
+  truck2: FireTruckAssembly;
+  heli: HelicopterAssembly;
+}
+
+function buildFallbackWheel(
+  radius: number,
+  width: number,
+  rubberMat: Material,
+  rimMat: Material
+): Group {
+  const g = new Group();
+  const tire = new Mesh(
+    new TorusGeometry(radius * 0.68, radius * 0.32, 12, 22),
+    rubberMat
+  );
+  tire.rotation.y = Math.PI / 2;
+  tire.scale.set(width / (radius * 0.64), 1, 1);
+  tire.castShadow = true;
+  const rim = new Mesh(
+    new CylinderGeometry(radius * 0.45, radius * 0.45, width * 0.72, 14),
+    rimMat
+  );
+  rim.rotation.z = Math.PI / 2;
+  g.add(tire, rim);
+  return g;
+}
+
+function createMountedWheel(
+  wheelGltf: GLTF | null,
+  targetRadius: number,
+  sideSign: -1 | 1,
+  fallbackRubberMat: Material,
+  fallbackRimMat: Material
+): Group {
+  const container = new Group();
+  if (wheelGltf) {
+    const w = cloneIsolatedGLTF(wheelGltf, true);
+    w.updateMatrixWorld(true);
+    const b = new Box3().setFromObject(w);
+    const center = b.getCenter(new Vector3());
+    const rawRad = Math.max(0.1, (b.max.y - b.min.y) * 0.5);
+    const scale = targetRadius / rawRad;
+    w.position.set(-center.x * scale, -center.y * scale, -center.z * scale);
+    w.scale.setScalar(scale);
+    // Align outer spoke dish facing outward (+X side keeps 0, -X side flips 180)
+    if (sideSign < 0) {
+      w.rotation.y = Math.PI;
+      w.position.x = center.x * scale;
+    }
+    container.add(w);
+
+    // Subtle machined alloy outer hub cap + lip ring for visible rim definition in forest shade
+    const alloyMat = new MeshStandardMaterial({
+      color: '#cbd5e1',
+      roughness: 0.25,
+      metalness: 0.85,
+    });
+    const halfWidth = Math.max(0.1, (b.max.x - b.min.x) * 0.5 * scale);
+    const outerX = sideSign * halfWidth * 0.86;
+    const hubCap = new Mesh(
+      new CylinderGeometry(targetRadius * 0.2, targetRadius * 0.22, 0.024, 14),
+      alloyMat
+    );
+    hubCap.rotation.z = Math.PI / 2;
+    hubCap.position.x = outerX;
+    const rimRing = new Mesh(
+      new TorusGeometry(targetRadius * 0.54, targetRadius * 0.022, 6, 20),
+      alloyMat
+    );
+    rimRing.rotation.y = Math.PI / 2;
+    rimRing.position.x = outerX * 0.92;
+    container.add(hubCap, rimRing);
+  } else {
+    container.add(
+      buildFallbackWheel(targetRadius, targetRadius * 0.65, fallbackRubberMat, fallbackRimMat)
+    );
+  }
+  return container;
+}
+
+export function buildDetailedSUV(
+  carGltf: GLTF | null,
+  wheelGltf: GLTF | null
+): CarAssembly {
+  const root = new Group();
+  root.name = 'cinematic-family-car';
+
+  const chassisTiltGroup = new Group();
+  root.add(chassisTiltGroup);
+
+  const outdoorPaintMat = new MeshPhysicalMaterial({
+    color: '#2a4654',
+    roughness: 0.24,
+    metalness: 0.58,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.14,
   });
-  const whiteStripeMat = new MeshStandardMaterial({
-    color: '#f1f5f9',
+  const trimAccentMat = new MeshStandardMaterial({
+    color: '#1e2c35',
     roughness: 0.45,
+    metalness: 0.35,
+  });
+  const headLightMat = new MeshStandardMaterial({
+    color: '#fff9e6',
+    emissive: '#fef08a',
+    emissiveIntensity: 0.25,
+    roughness: 0.15,
+  });
+  const tailLightMat = new MeshStandardMaterial({
+    color: '#991b1b',
+    emissive: '#ef4444',
+    emissiveIntensity: 0.4,
+    roughness: 0.2,
+  });
+  const rubberMat = new MeshStandardMaterial({ color: '#17191b', roughness: 0.92 });
+  const alloyMat = new MeshStandardMaterial({
+    color: '#cbd5e1',
+    roughness: 0.26,
+    metalness: 0.85,
+  });
+
+  const wheelRadius = 0.34;
+  const wheelRollGroups: Group[] = [];
+  const frontSteerPivots: Group[] = [];
+
+  if (carGltf) {
+    const carBody = cloneIsolatedGLTF(carGltf, true);
+    // Lift chassis cleanly so wheel axles sit at y = 0.34m (tires kiss ground y = 0)
+    carBody.position.set(0, 0.48, 0);
+
+    carBody.traverse((obj) => {
+      // Remove cockpit floating helper widgets / unused inner wheels from racing sample
+      if (
+        obj.name === 'Wheel' ||
+        obj.name === 'meter' ||
+        obj.name === 'pointer-left' ||
+        obj.name === 'pointer-right'
+      ) {
+        obj.visible = false;
+        return;
+      }
+
+      const mesh = obj as Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const mapped = mats.map((mat) => {
+        const name = (mat as Material).name;
+        if (name === 'BodyPaint') return outdoorPaintMat;
+        if (name === 'BodyPaint_Accent') return trimAccentMat;
+        if (name === 'HeadLight') return headLightMat;
+        if (name.startsWith('BrakeLight')) return tailLightMat;
+        if (name === 'Glass') {
+          return new MeshPhysicalMaterial({
+            color: '#12222b',
+            roughness: 0.08,
+            metalness: 0.25,
+            clearcoat: 1.0,
+            transparent: true,
+            opacity: 0.82,
+          });
+        }
+        return mat;
+      });
+      mesh.material = mapped.length === 1 ? mapped[0] : mapped;
+    });
+
+    chassisTiltGroup.add(carBody);
+
+    // Sculpted aluminum expedition roof rails & sleek contoured cargo pod (zero boxes)
+    const railMat = alloyMat;
+    for (const rx of [-0.54, 0.54]) {
+      const rail = new Mesh(new CylinderGeometry(0.022, 0.022, 1.38, 8), railMat);
+      rail.rotation.x = Math.PI / 2;
+      rail.position.set(rx, 1.33, -0.08);
+      chassisTiltGroup.add(rail);
+    }
+    const podPts = [
+      [0.0, -0.72],
+      [0.24, -0.62],
+      [0.34, -0.25],
+      [0.36, 0.2],
+      [0.27, 0.55],
+      [0.0, 0.68],
+    ].map(([r, y]) => new Vector2(r, y));
+    const podGeo = new LatheGeometry(podPts, 14);
+    podGeo.rotateX(Math.PI / 2);
+    podGeo.scale(1.15, 0.42, 1.0);
+    const cargoPod = new Mesh(podGeo, trimAccentMat);
+    cargoPod.position.set(0, 1.39, -0.08);
+    cargoPod.castShadow = true;
+    chassisTiltGroup.add(cargoPod);
+
+    // Mount 4 sculpted GLB wheels accurately inside wheel wells
+    const wheelMounts: Array<{ pos: [number, number, number]; front: boolean; side: -1 | 1 }> = [
+      { pos: [0.89, wheelRadius, 1.43], front: true, side: 1 },
+      { pos: [-0.89, wheelRadius, 1.43], front: true, side: -1 },
+      { pos: [0.89, wheelRadius, -1.32], front: false, side: 1 },
+      { pos: [-0.89, wheelRadius, -1.32], front: false, side: -1 },
+    ];
+    for (const wm of wheelMounts) {
+      const steer = new Group();
+      steer.position.set(wm.pos[0], wm.pos[1], wm.pos[2]);
+      const roll = createMountedWheel(
+        wheelGltf,
+        wheelRadius,
+        wm.side,
+        rubberMat,
+        alloyMat
+      );
+      steer.add(roll);
+      root.add(steer);
+      wheelRollGroups.push(roll);
+      if (wm.front) frontSteerPivots.push(steer);
+    }
+  } else {
+    // Graceful emergency fallback (non-box sculpted silhouette)
+    const fallbackPts = [
+      [0, -2.2],
+      [0.95, -2.0],
+      [1.0, 2.1],
+      [0, 2.3],
+    ].map(([r, y]) => new Vector2(r, y));
+    const hull = new Mesh(new LatheGeometry(fallbackPts, 14), outdoorPaintMat);
+    hull.rotation.x = Math.PI / 2;
+    hull.scale.set(1.0, 0.65, 1.0);
+    hull.position.y = 0.72;
+    chassisTiltGroup.add(hull);
+  }
+
+  return {
+    root,
+    chassisTiltGroup,
+    wheelRollGroups,
+    frontSteerPivots,
+    headLightMat,
+    tailLightMat,
+    wheelRadius,
+  };
+}
+
+export function buildDetailedFireTruck(wheelGltf: GLTF | null): FireTruckAssembly {
+  const root = new Group();
+  root.name = 'cinematic-wildland-fire-engine';
+
+  const redBodyMat = new MeshPhysicalMaterial({
+    color: '#b91c1c',
+    roughness: 0.26,
+    metalness: 0.42,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.22,
+  });
+  const whiteStripeMat = new MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 });
+  const amberReflectMat = new MeshStandardMaterial({
+    color: '#fbbf24',
+    emissive: '#f59e0b',
+    emissiveIntensity: 0.35,
+    roughness: 0.3,
   });
   const metalMat = new MeshStandardMaterial({
-    color: '#94a3b8',
-    roughness: 0.35,
-    metalness: 0.78,
+    color: '#cbd5e1',
+    roughness: 0.3,
+    metalness: 0.84,
   });
-  const darkTrimMat = new MeshStandardMaterial({
+  const darkChassisMat = new MeshStandardMaterial({
     color: '#18181b',
-    roughness: 0.82,
-    metalness: 0.18,
+    roughness: 0.8,
+    metalness: 0.25,
   });
-  const glassMat = new MeshStandardMaterial({
-    color: '#0f1d24',
-    roughness: 0.1,
-    metalness: 0.85,
+  const glassMat = new MeshPhysicalMaterial({
+    color: '#0d1b22',
+    roughness: 0.08,
+    metalness: 0.25,
+    clearcoat: 1.0,
+    transparent: true,
+    opacity: 0.82,
   });
   const rubberMat = new MeshStandardMaterial({ color: '#141517', roughness: 0.92 });
   const headLightMat = new MeshStandardMaterial({
     color: '#fffbeb',
     emissive: '#fde68a',
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 2.0,
     roughness: 0.15,
   });
   const beaconRedMat = new MeshStandardMaterial({
     color: '#ef4444',
     emissive: '#ef4444',
-    emissiveIntensity: 2.6,
+    emissiveIntensity: 2.2,
     roughness: 0.2,
   });
   const beaconBlueMat = new MeshStandardMaterial({
     color: '#3b82f6',
     emissive: '#3b82f6',
-    emissiveIntensity: 0.2,
+    emissiveIntensity: 0.25,
     roughness: 0.2,
   });
+  const gaugeDialMat = new MeshStandardMaterial({
+    color: '#e2e8f0',
+    emissive: '#38bdf8',
+    emissiveIntensity: 0.35,
+    roughness: 0.3,
+  });
 
-  // 1. Heavy Chassis Rail
-  const chassis = new Mesh(new BoxGeometry(2.26, 0.32, 7.6), darkTrimMat);
-  chassis.position.set(0, 0.56, 0);
-  chassis.castShadow = true;
-  root.add(chassis);
+  // 1. Chamfered Ladder Chassis Frame & Contoured Front Heavy Bumper
+  const bumperShape = new Shape();
+  bumperShape.moveTo(-1.18, 0.34);
+  bumperShape.lineTo(1.18, 0.34);
+  bumperShape.lineTo(1.22, 0.56);
+  bumperShape.lineTo(1.06, 0.72);
+  bumperShape.lineTo(-1.06, 0.72);
+  bumperShape.lineTo(-1.22, 0.56);
+  bumperShape.closePath();
+  const frontBumperGeo = new ExtrudeGeometry(bumperShape, {
+    depth: 0.32,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+  });
+  frontBumperGeo.computeVertexNormals();
+  const frontBumper = new Mesh(frontBumperGeo, metalMat);
+  frontBumper.position.set(0, 0, 3.68);
+  frontBumper.castShadow = true;
+  root.add(frontBumper);
 
-  // 2. Sculpted Forward Crew Cab (+Z forward)
-  const cabShape = new Shape();
-  cabShape.moveTo(1.25, 0.52);
-  cabShape.lineTo(3.65, 0.52);
-  cabShape.quadraticCurveTo(3.84, 0.62, 3.82, 1.48);
-  cabShape.lineTo(3.55, 2.75);
-  cabShape.lineTo(1.25, 2.78);
-  cabShape.closePath();
+  const rearStep = new Mesh(frontBumperGeo, metalMat);
+  rearStep.position.set(0, 0, -4.15);
+  rearStep.scale.set(1.02, 0.85, 0.9);
+  root.add(rearStep);
 
-  const cabGeo = new ExtrudeGeometry(cabShape, {
-    depth: 2.24,
+  // 2. Sculpted Sloped Aerodynamic Crew Cab with Arched Front Wheel Wells (+Z forward)
+  const cabSide = new Shape();
+  cabSide.moveTo(1.15, 0.52);
+  cabSide.lineTo(1.78, 0.52);
+  cabSide.quadraticCurveTo(1.85, 1.18, 2.45, 1.18); // Front wheel arch curve
+  cabSide.quadraticCurveTo(3.05, 1.18, 3.12, 0.52);
+  cabSide.lineTo(3.72, 0.54);
+  cabSide.quadraticCurveTo(3.96, 0.65, 3.92, 1.56);
+  cabSide.lineTo(3.56, 2.72); // Sloped A-pillar brow
+  cabSide.quadraticCurveTo(3.48, 2.86, 3.24, 2.86);
+  cabSide.lineTo(1.15, 2.86);
+  cabSide.closePath();
+
+  const cabGeo = new ExtrudeGeometry(cabSide, {
+    depth: 2.18,
+    bevelEnabled: true,
+    bevelThickness: 0.09,
+    bevelSize: 0.07,
+    bevelSegments: 3,
+  });
+  cabGeo.translate(0, 0, -1.09);
+  cabGeo.rotateY(-Math.PI / 2);
+  cabGeo.computeVertexNormals();
+  const cabMesh = new Mesh(cabGeo, redBodyMat);
+  cabMesh.castShadow = true;
+  cabMesh.receiveShadow = true;
+  root.add(cabMesh);
+
+  // Inset Front Dual-Pane Sloped Windshield & Side Windows
+  const wsSide = new Shape();
+  wsSide.moveTo(3.66, 1.66);
+  wsSide.lineTo(3.84, 1.66);
+  wsSide.lineTo(3.53, 2.66);
+  wsSide.lineTo(3.38, 2.66);
+  wsSide.closePath();
+  const wsGeo = new ExtrudeGeometry(wsSide, {
+    depth: 1.94,
+    bevelEnabled: true,
+    bevelThickness: 0.02,
+    bevelSize: 0.02,
+  });
+  wsGeo.translate(0, 0, -0.97);
+  wsGeo.rotateY(-Math.PI / 2);
+  const windshield = new Mesh(wsGeo, glassMat);
+  root.add(windshield);
+
+  // Center windshield mullion pillar
+  const mullion = new Mesh(new CylinderGeometry(0.024, 0.024, 1.05, 6), darkChassisMat);
+  mullion.rotation.x = 0.28;
+  mullion.position.set(0, 2.18, 3.72);
+  root.add(mullion);
+
+  // Side Crew Doors Windows
+  const sideWinShape = new Shape();
+  sideWinShape.moveTo(1.32, 1.72);
+  sideWinShape.lineTo(3.22, 1.72);
+  sideWinShape.lineTo(3.38, 2.6);
+  sideWinShape.lineTo(1.32, 2.6);
+  sideWinShape.closePath();
+  const sideWinGeo = new ExtrudeGeometry(sideWinShape, { depth: 2.34, bevelEnabled: false });
+  sideWinGeo.translate(0, 0, -1.17);
+  sideWinGeo.rotateY(-Math.PI / 2);
+  root.add(new Mesh(sideWinGeo, glassMat));
+
+  // Slatted Chrome Front Radiator Grille + Circular Projector Headlights
+  for (let row = 0; row < 4; row++) {
+    const bar = new Mesh(new CylinderGeometry(0.022, 0.022, 1.48, 8), metalMat);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(0, 0.88 + row * 0.14, 3.98);
+    root.add(bar);
+  }
+  for (const sx of [-0.94, 0.94]) {
+    const bezel = new Mesh(new CylinderGeometry(0.12, 0.12, 0.08, 12), metalMat);
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.set(sx, 0.94, 3.94);
+    const lens = new Mesh(new CylinderGeometry(0.095, 0.095, 0.09, 12), headLightMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(sx, 0.94, 3.95);
+    root.add(bezel, lens);
+
+    // Tubular dual-arm exterior side mirrors
+    const armTop = new Mesh(new CylinderGeometry(0.02, 0.02, 0.34, 6), darkChassisMat);
+    armTop.rotation.z = Math.PI / 2;
+    armTop.position.set(sx * 1.32, 2.48, 3.32);
+    const armBot = armTop.clone();
+    armBot.position.y = 1.92;
+    const mirrorGlass = new Mesh(new CylinderGeometry(0.11, 0.11, 0.56, 8), darkChassisMat);
+    mirrorGlass.scale.set(0.55, 1.0, 1.15);
+    mirrorGlass.position.set(sx * 1.45, 2.2, 3.32);
+    root.add(armTop, armBot, mirrorGlass);
+  }
+
+  // 3. Sculpted Rear Pump & Tank Superstructure with Arched Tandem Wheel Wells
+  const bodySide = new Shape();
+  bodySide.moveTo(-3.95, 0.58);
+  bodySide.lineTo(-3.32, 0.58);
+  bodySide.quadraticCurveTo(-3.26, 1.2, -2.65, 1.2); // Tandem Rear Arch 2
+  bodySide.quadraticCurveTo(-2.04, 1.2, -1.96, 0.58);
+  bodySide.lineTo(-1.86, 0.58);
+  bodySide.quadraticCurveTo(-1.78, 1.2, -1.18, 1.2); // Tandem Rear Arch 1
+  bodySide.quadraticCurveTo(-0.56, 1.2, -0.5, 0.58);
+  bodySide.lineTo(1.05, 0.58);
+  bodySide.lineTo(1.05, 2.84);
+  bodySide.lineTo(0.45, 2.84);
+  bodySide.lineTo(0.28, 3.04); // Stepped overhead hose bed coaming
+  bodySide.lineTo(-3.78, 3.04);
+  bodySide.lineTo(-3.95, 2.72);
+  bodySide.closePath();
+
+  const rearBodyGeo = new ExtrudeGeometry(bodySide, {
+    depth: 2.26,
     bevelEnabled: true,
     bevelThickness: 0.08,
     bevelSize: 0.06,
     bevelSegments: 2,
   });
-  cabGeo.translate(0, 0, -1.12);
-  cabGeo.rotateY(-Math.PI / 2);
-  cabGeo.computeVertexNormals();
-  const cab = new Mesh(cabGeo, redBodyMat);
-  cab.castShadow = true;
-  cab.receiveShadow = true;
-  root.add(cab);
-
-  // Wrap-around dark windshield & cab side glass
-  const windShield = new Mesh(new BoxGeometry(2.14, 0.85, 0.14), glassMat);
-  windShield.position.set(0, 2.15, 3.71);
-  windShield.rotation.x = -0.14;
-  root.add(windShield);
-
-  const sideWinL = new Mesh(new BoxGeometry(2.38, 0.72, 1.78), glassMat);
-  sideWinL.position.set(0, 2.12, 2.48);
-  root.add(sideWinL);
-
-  // Chrome radiator grille + headlamps
-  const grille = new Mesh(new BoxGeometry(1.56, 0.52, 0.1), metalMat);
-  grille.position.set(0, 1.12, 3.86);
-  root.add(grille);
-
-  const hlL = new Mesh(new BoxGeometry(0.32, 0.18, 0.1), headLightMat);
-  hlL.position.set(-0.85, 0.88, 3.86);
-  const hlR = hlL.clone();
-  hlR.position.x = 0.85;
-  root.add(hlL, hlR);
-
-  // 3. Rear Pump & Tank Superstructure
-  const bodyGeo = new BoxGeometry(2.36, 2.12, 4.95);
-  const rearBody = new Mesh(bodyGeo, redBodyMat);
-  rearBody.position.set(0, 1.76, -1.35);
+  rearBodyGeo.translate(0, 0, -1.13);
+  rearBodyGeo.rotateY(-Math.PI / 2);
+  rearBodyGeo.computeVertexNormals();
+  const rearBody = new Mesh(rearBodyGeo, redBodyMat);
   rearBody.castShadow = true;
   rearBody.receiveShadow = true;
   root.add(rearBody);
 
-  // Aluminum roller shutters along side pump compartments
-  const shutterGeo = new BoxGeometry(2.4, 1.25, 1.28);
-  for (const zOff of [-2.85, -1.35, 0.15]) {
-    const sh = new Mesh(shutterGeo, metalMat);
-    sh.position.set(0, 1.62, zOff);
-    root.add(sh);
+  // Dark inner chassis tub inside rear wheel wells
+  const chassisCore = new Mesh(new CylinderGeometry(0.42, 0.42, 7.6, 10), darkChassisMat);
+  chassisCore.rotation.x = Math.PI / 2;
+  chassisCore.scale.set(2.4, 0.85, 1.0);
+  chassisCore.position.set(0, 0.72, -0.2);
+  root.add(chassisCore);
+
+  // Ribbed Aluminum Side Pump Panel & Locker Shutters + Pressure Dials
+  for (const sx of [-1.2, 1.2]) {
+    for (let i = 0; i < 6; i++) {
+      const slat = new Mesh(new CylinderGeometry(0.028, 0.028, 1.15, 6), metalMat);
+      slat.rotation.x = Math.PI / 2;
+      slat.position.set(sx, 1.48 + i * 0.16, -2.55);
+      root.add(slat);
+    }
+    // Pump gauge control panel ahead of rear tandem wheels
+    for (const gz of [0.15, 0.42, 0.69]) {
+      const dial = new Mesh(new CylinderGeometry(0.08, 0.08, 0.04, 12), gaugeDialMat);
+      dial.rotation.z = Math.PI / 2;
+      dial.position.set(sx * 1.01, 1.85, gz);
+      root.add(dial);
+    }
+    // Coiled Red Attack Booster Hose Reel in forward compartment
+    const reel = new Mesh(new TorusGeometry(0.24, 0.065, 8, 16), redBodyMat);
+    reel.rotation.y = Math.PI / 2;
+    reel.position.set(sx * 0.94, 1.25, 0.42);
+    root.add(reel);
   }
 
-  // White high-vis striping band
-  const stripe = new Mesh(new BoxGeometry(2.41, 0.16, 7.62), whiteStripeMat);
-  stripe.position.set(0, 1.18, 0.02);
-  root.add(stripe);
+  // Reflective High-Visibility White & Amber Flank Striping
+  for (const sx of [-1.21, 1.21]) {
+    const band = new Mesh(new CylinderGeometry(0.06, 0.06, 7.2, 6), whiteStripeMat);
+    band.rotation.x = Math.PI / 2;
+    band.scale.set(0.15, 1.2, 1.0);
+    band.position.set(sx, 1.06, -0.15);
+    const chevron = new Mesh(new CylinderGeometry(0.07, 0.07, 1.15, 6), amberReflectMat);
+    chevron.rotation.x = Math.PI / 2;
+    chevron.scale.set(0.15, 1.2, 1.0);
+    chevron.position.set(sx, 1.06, -3.28);
+    root.add(band, chevron);
+  }
 
-  // Rooftop aluminum extension ladder
-  const railGeo = new BoxGeometry(0.06, 0.14, 4.8);
-  const ladderL = new Mesh(railGeo, metalMat);
-  ladderL.position.set(-0.48, 2.94, -1.25);
-  const ladderR = ladderL.clone();
-  ladderR.position.x = 0.08;
-  root.add(ladderL, ladderR);
+  // 4. Multi-Rung Aluminum Extension Ladder on Roof Brackets
+  const ladderGroup = new Group();
+  ladderGroup.position.set(-0.55, 3.16, -1.65);
+  for (const lx of [-0.26, 0.26]) {
+    const rail = new Mesh(new CylinderGeometry(0.032, 0.032, 4.3, 8), metalMat);
+    rail.rotation.x = Math.PI / 2;
+    rail.position.x = lx;
+    rail.castShadow = true;
+    ladderGroup.add(rail);
+  }
+  for (let rz = -1.95; rz <= 1.95; rz += 0.36) {
+    const rung = new Mesh(new CylinderGeometry(0.018, 0.018, 0.52, 6), metalMat);
+    rung.rotation.z = Math.PI / 2;
+    rung.position.z = rz;
+    ladderGroup.add(rung);
+  }
+  root.add(ladderGroup);
 
-  // Top Deck Water Monitor Turret
-  const turretBase = new Mesh(new CylinderGeometry(0.12, 0.16, 0.45, 10), metalMat);
-  turretBase.position.set(0.55, 3.04, -0.5);
-  const turretBarrel = new Mesh(new CylinderGeometry(0.06, 0.09, 0.62, 10), redBodyMat);
-  turretBarrel.rotation.x = Math.PI / 3;
-  turretBarrel.position.set(0.55, 3.24, -0.28);
-  root.add(turretBase, turretBarrel);
+  // Articulated Chrome Deck Water Monitor Turret
+  const turretBase = new Mesh(new CylinderGeometry(0.14, 0.19, 0.42, 12), metalMat);
+  turretBase.position.set(0.55, 3.22, -0.35);
+  const turretJoint = new Mesh(new SphereGeometry(0.15, 10, 10), redBodyMat);
+  turretJoint.position.set(0.55, 3.45, -0.35);
+  const turretNozzle = new Mesh(new CylinderGeometry(0.06, 0.1, 0.65, 12), metalMat);
+  turretNozzle.rotation.x = Math.PI / 3;
+  turretNozzle.position.set(0.55, 3.58, -0.12);
+  root.add(turretBase, turretJoint, turretNozzle);
 
-  // Alternating Red/Blue Emergency Roof Lightbar
-  const lightBarBase = new Mesh(new BoxGeometry(1.5, 0.1, 0.28), darkTrimMat);
-  lightBarBase.position.set(0, 2.89, 2.95);
-  const beaconL = new Mesh(new BoxGeometry(0.56, 0.16, 0.26), beaconRedMat);
-  beaconL.position.set(-0.42, 2.98, 2.95);
-  const beaconR = new Mesh(new BoxGeometry(0.56, 0.16, 0.26), beaconBlueMat);
-  beaconR.position.set(0.42, 2.98, 2.95);
-  root.add(lightBarBase, beaconL, beaconR);
+  // Contoured Capsule Aerodynamic Emergency Lightbar (Zero rectangular bricks!)
+  const barSpine = new Mesh(new CylinderGeometry(0.09, 0.09, 1.56, 10), darkChassisMat);
+  barSpine.rotation.z = Math.PI / 2;
+  barSpine.scale.set(0.65, 1.0, 1.25);
+  barSpine.position.set(0, 2.98, 2.95);
+  const domeL = new Mesh(new SphereGeometry(0.14, 12, 10), beaconRedMat);
+  domeL.scale.set(2.2, 0.72, 1.15);
+  domeL.position.set(-0.46, 3.04, 2.95);
+  const domeR = new Mesh(new SphereGeometry(0.14, 12, 10), beaconBlueMat);
+  domeR.scale.set(2.2, 0.72, 1.15);
+  domeR.position.set(0.46, 3.04, 2.95);
+  root.add(barSpine, domeL, domeR);
 
-  // Heavy 6-Wheel Drive Tires
+  // 5. Heavy 6-Wheel Drive GLB Tires Fitted Inside Sculpted Wheel Arches
+  const wheelRadius = 0.52;
   const wheels: Group[] = [];
-  const wheelLocs: Array<[number, number, number]> = [
-    [-1.08, 0.52, 2.45],
-    [1.08, 0.52, 2.45],
-    [-1.06, 0.52, -1.25],
-    [1.06, 0.52, -1.25],
-    [-1.06, 0.52, -2.55],
-    [1.06, 0.52, -2.55],
+  const wheelLocs: Array<{ pos: [number, number, number]; side: -1 | 1 }> = [
+    { pos: [1.06, wheelRadius, 2.45], side: 1 },
+    { pos: [-1.06, wheelRadius, 2.45], side: -1 },
+    { pos: [1.06, wheelRadius, -1.18], side: 1 },
+    { pos: [-1.06, wheelRadius, -1.18], side: -1 },
+    { pos: [1.06, wheelRadius, -2.65], side: 1 },
+    { pos: [-1.06, wheelRadius, -2.65], side: -1 },
   ];
-  for (const [wx, wy, wz] of wheelLocs) {
-    const w = createTireWithRim(0.52, 0.34, metalMat, rubberMat);
-    w.position.set(wx, wy, wz);
+  for (const wl of wheelLocs) {
+    const w = createMountedWheel(wheelGltf, wheelRadius, wl.side, rubberMat, metalMat);
+    w.position.set(...wl.pos);
     root.add(w);
     wheels.push(w);
   }
@@ -351,223 +619,208 @@ export function buildDetailedFireTruck(): FireTruckAssembly {
     wheels,
     beaconRedMat,
     beaconBlueMat,
-    hoseConnectorLocal: [1.18, 1.15, -1.35],
+    hoseConnectorLocal: [1.18, 1.25, 0.42],
+    wheelRadius,
   };
 }
 
-export interface HelicopterAssembly {
-  root: Group;
-  mainRotorGroup: Group;
-  tailRotorGroup: Group;
-  bucketRigGroup: Group;
-  bellyDropOriginLocal: [number, number, number];
-}
-
-export function buildDetailedHelicopter(): HelicopterAssembly {
+export function buildDetailedHelicopter(heliGltf: GLTF | null): HelicopterAssembly {
   const root = new Group();
-  root.name = 'cinematic-fire-helicopter';
+  root.name = 'cinematic-rescue-helicopter';
 
-  const redFuselageMat = new MeshStandardMaterial({
-    color: '#c81e1e',
-    roughness: 0.32,
+  const mainRotorPivot = new Group();
+  const tailRotorPivot = new Group();
+
+  const podFairingMat = new MeshStandardMaterial({
+    color: '#262b33',
+    roughness: 0.38,
     metalness: 0.42,
   });
-  const yellowAccentMat = new MeshStandardMaterial({
-    color: '#facc15',
-    roughness: 0.38,
-    metalness: 0.25,
+  const rescueRedMat = new MeshPhysicalMaterial({
+    color: '#dc2626',
+    roughness: 0.26,
+    metalness: 0.45,
+    clearcoat: 0.75,
+    clearcoatRoughness: 0.18,
   });
   const darkMetalMat = new MeshStandardMaterial({
-    color: '#27272a',
+    color: '#1e242c',
     roughness: 0.45,
-    metalness: 0.72,
-  });
-  const glassCanopyMat = new MeshStandardMaterial({
-    color: '#10242e',
-    roughness: 0.08,
-    metalness: 0.88,
-  });
-  const rotorDiscMat = new MeshStandardMaterial({
-    color: '#1e293b',
-    transparent: true,
-    opacity: 0.16,
-    side: DoubleSide,
-    depthWrite: false,
+    metalness: 0.75,
   });
   const bucketMat = new MeshStandardMaterial({
-    color: '#ea580c',
+    color: '#f97316',
     roughness: 0.55,
     side: DoubleSide,
   });
 
-  // 1. Lofted Aerodynamic Helicopter Fuselage oriented with Nose -> +Z
-  const hullPts = [
-    [0.0, 3.8],
-    [0.62, 3.45],
-    [1.08, 2.7],
-    [1.32, 1.5],
-    [1.36, 0.1],
-    [1.22, -1.2],
-    [0.82, -2.35],
-    [0.36, -3.1],
-    [0.0, -3.2],
-  ].map(([r, y]) => new Vector2(r, y));
-  const hullGeo = new LatheGeometry(hullPts, 18);
-  hullGeo.rotateX(Math.PI / 2); // Orient axis along Z (+Z nose)
-  hullGeo.scale(0.92, 1.04, 1.0);
-  hullGeo.computeVertexNormals();
-  const hull = new Mesh(hullGeo, redFuselageMat);
-  hull.castShadow = true;
-  hull.receiveShadow = true;
-  root.add(hull);
+  if (heliGltf) {
+    const modelWrap = new Group();
+    // Scale aerodynamic H125 rescue helicopter to ~10.8m full rotor span
+    const scale = 2.05;
+    const heliScene = cloneIsolatedGLTF(heliGltf, true);
 
-  // Twin Top Turbine Housing + Exhaust Stacks
-  const cowlingPts = [
-    [0.0, 1.2],
-    [0.48, 1.0],
-    [0.58, 0.35],
-    [0.56, -0.9],
-    [0.42, -1.55],
-    [0.0, -1.75],
-  ].map(([r, y]) => new Vector2(r, y));
-  const cowlingGeo = new LatheGeometry(cowlingPts, 14);
-  cowlingGeo.rotateX(Math.PI / 2);
-  cowlingGeo.scale(1.2, 0.72, 1.0);
-  const cowling = new Mesh(cowlingGeo, redFuselageMat);
-  cowling.position.set(0, 1.44, -0.1);
-  cowling.castShadow = true;
-  root.add(cowling);
+    // Strip out military GatlingGun pod and upgrade emergency colors + tinted canopy glass
+    let topFinObj: Object3D | null = null;
+    let backMotorObj: Object3D | null = null;
 
-  // Exhaust Ports
-  for (const sx of [-0.36, 0.36]) {
-    const ex = new Mesh(new CylinderGeometry(0.14, 0.18, 0.45, 10), darkMetalMat);
-    ex.rotation.x = Math.PI / 2 + 0.15;
-    ex.position.set(sx, 1.55, -1.72);
-    root.add(ex);
+    heliScene.traverse((obj) => {
+      if (obj.name === 'GatlingGun') {
+        obj.visible = false;
+        return;
+      }
+      if (obj.name === 'TopFin') topFinObj = obj;
+      if (obj.name === 'HelicopterBackWings' || obj.name === 'BackMotor') {
+        if (obj.name === 'HelicopterBackWings') backMotorObj = obj;
+      }
+
+      const m = obj as Mesh;
+      if (!m.isMesh || !m.material) return;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      const mapped = mats.map((mat) => {
+        const name = (mat as Material).name;
+        if (name.startsWith('HelicopterBody')) return rescueRedMat;
+        if (name.startsWith('WindsheildGasket') || name === 'Stand') return darkMetalMat;
+        if (name === 'Windsheild' || name === 'WindSheildDark') {
+          return new MeshPhysicalMaterial({
+            color: '#0d2230',
+            roughness: 0.06,
+            metalness: 0.3,
+            clearcoat: 1.0,
+            transparent: true,
+            opacity: 0.84,
+          });
+        }
+        return mat;
+      });
+      m.material = mapped.length === 1 ? mapped[0] : mapped;
+    });
+
+    // Center hull offset so fuselage rotates symmetrically around local origin
+    heliScene.position.set(-0.29, -1.08, 0.58);
+    modelWrap.scale.setScalar(scale);
+    modelWrap.add(heliScene);
+    root.add(modelWrap);
+
+    // Re-parent TopFin onto clean centered rotor mast pivot so blades spin without wobble
+    if (topFinObj) {
+      const fin = topFinObj as Object3D;
+      const finWorldPos = new Vector3();
+      modelWrap.updateMatrixWorld(true);
+      fin.getWorldPosition(finWorldPos);
+      mainRotorPivot.position.copy(finWorldPos);
+      fin.parent?.remove(fin);
+      fin.position.set(0, 0, 0);
+      fin.scale.setScalar(scale);
+      mainRotorPivot.add(fin);
+
+      // Subtle motion-blur swept rotor ring at blade tips
+      const rotorBlurMat = new MeshStandardMaterial({
+        color: '#334155',
+        transparent: true,
+        opacity: 0.18,
+        side: DoubleSide,
+        depthWrite: false,
+      });
+      const blurDisc = new Mesh(new RingGeometry(1.1, 5.2, 36), rotorBlurMat);
+      blurDisc.rotation.x = -Math.PI / 2;
+      blurDisc.position.y = 0.04;
+      mainRotorPivot.add(blurDisc);
+      root.add(mainRotorPivot);
+    }
+
+    if (backMotorObj) {
+      const fan = backMotorObj as Object3D;
+      const fanWorldPos = new Vector3();
+      modelWrap.updateMatrixWorld(true);
+      fan.getWorldPosition(fanWorldPos);
+      tailRotorPivot.position.copy(fanWorldPos);
+      fan.parent?.remove(fan);
+      fan.position.set(0, 0, 0);
+      fan.scale.setScalar(scale);
+      tailRotorPivot.add(fan);
+      root.add(tailRotorPivot);
+    }
+
+    // Twin sleek sculpted auxiliary firefighting foam/water belly pods
+    for (const sx of [-1.22, 1.22]) {
+      const podPts = [
+        [0.0, -1.15],
+        [0.18, -0.9],
+        [0.24, 0.0],
+        [0.2, 0.85],
+        [0.0, 1.12],
+      ].map(([r, y]) => new Vector2(r, y));
+      const podGeo = new LatheGeometry(podPts, 12);
+      podGeo.rotateX(Math.PI / 2);
+      const pod = new Mesh(podGeo, podFairingMat);
+      pod.position.set(sx, -0.58, 0.2);
+      pod.castShadow = true;
+      const stripeCollar = new Mesh(new CylinderGeometry(0.245, 0.245, 0.16, 14), rescueRedMat);
+      stripeCollar.rotation.x = Math.PI / 2;
+      stripeCollar.position.set(sx, -0.58, 0.42);
+      root.add(pod, stripeCollar);
+    }
+  } else {
+    // fallback hull
+    const hull = new Mesh(new SphereGeometry(1.4, 14, 12), rescueRedMat);
+    hull.scale.set(0.9, 0.9, 2.2);
+    root.add(hull, mainRotorPivot, tailRotorPivot);
   }
 
-  // Wrap-Around Smoked Cockpit Canopy Bubble
-  const canopyGeo = new SphereGeometry(1.18, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
-  canopyGeo.scale(0.88, 0.92, 1.45);
-  const canopy = new Mesh(canopyGeo, glassCanopyMat);
-  canopy.position.set(0, 0.16, 2.05);
-  canopy.rotation.x = 0.28;
-  root.add(canopy);
-
-  // High-visibility emergency yellow rescue stripe & door trim
-  const rescueBand = new Mesh(new BoxGeometry(2.54, 0.24, 3.0), yellowAccentMat);
-  rescueBand.position.set(0, -0.12, 0.25);
-  root.add(rescueBand);
-
-  // 2. Tapered Structural Tail Boom + Stabilizer Wings + Vertical Fin
-  const boomGeo = new CylinderGeometry(0.19, 0.42, 6.2, 12);
-  boomGeo.rotateX(Math.PI / 2);
-  const boom = new Mesh(boomGeo, redFuselageMat);
-  boom.position.set(0, 0.58, -5.6);
-  boom.castShadow = true;
-  root.add(boom);
-
-  const finShape = new Shape();
-  finShape.moveTo(0, 0);
-  finShape.lineTo(-1.1, 0);
-  finShape.lineTo(-1.75, 1.75);
-  finShape.lineTo(-0.85, 1.82);
-  finShape.lineTo(-0.1, 0.35);
-  finShape.closePath();
-  const finGeo = new ExtrudeGeometry(finShape, {
-    depth: 0.12,
-    bevelEnabled: true,
-    bevelThickness: 0.03,
-    bevelSize: 0.03,
-  });
-  finGeo.translate(0, 0, -0.06);
-  finGeo.rotateY(Math.PI / 2);
-  const vFin = new Mesh(finGeo, yellowAccentMat);
-  vFin.position.set(0, 0.64, -7.8);
-  vFin.castShadow = true;
-  root.add(vFin);
-
-  const hStab = new Mesh(new BoxGeometry(2.4, 0.08, 0.55), redFuselageMat);
-  hStab.position.set(0, 0.58, -7.2);
-  root.add(hStab);
-
-  // Spinning Tail Rotor Assembly
-  const tailRotorGroup = new Group();
-  tailRotorGroup.position.set(0.22, 1.98, -9.05);
-  for (let i = 0; i < 4; i++) {
-    const blade = new Mesh(new BoxGeometry(0.03, 0.92, 0.11), darkMetalMat);
-    blade.rotation.x = (i / 4) * Math.PI * 2;
-    tailRotorGroup.add(blade);
-  }
-  root.add(tailRotorGroup);
-
-  // 3. Tubular Landing Skids
-  for (const sx of [-1.1, 1.1]) {
-    const skid = new Mesh(new CylinderGeometry(0.06, 0.06, 5.2, 8), darkMetalMat);
-    skid.rotation.x = Math.PI / 2;
-    skid.position.set(sx, -1.62, 0.35);
-    const strutF = new Mesh(new CylinderGeometry(0.05, 0.05, 0.85, 8), darkMetalMat);
-    strutF.position.set(sx * 0.86, -1.25, 1.45);
-    strutF.rotation.z = sx > 0 ? 0.35 : -0.35;
-    const strutR = strutF.clone();
-    strutR.position.z = -0.9;
-    root.add(skid, strutF, strutR);
-  }
-
-  // 4. Main Rotor Hub + 4 Tapered Airfoil Blades (13.6m span) + Motion Blur Disc
-  const mainRotorGroup = new Group();
-  mainRotorGroup.position.set(0, 1.98, 0.15);
-
-  const mast = new Mesh(new CylinderGeometry(0.18, 0.24, 0.65, 12), darkMetalMat);
-  mast.position.set(0, -0.22, 0);
-  mainRotorGroup.add(mast);
-
-  for (let i = 0; i < 4; i++) {
-    const arm = new Group();
-    arm.rotation.y = (i / 4) * Math.PI * 2;
-    const blade = new Mesh(new BoxGeometry(6.8, 0.045, 0.36), darkMetalMat);
-    blade.position.set(3.45, 0.04, 0);
-    blade.castShadow = true;
-    const tip = new Mesh(new BoxGeometry(0.55, 0.05, 0.37), yellowAccentMat);
-    tip.position.set(6.55, 0.04, 0);
-    arm.add(blade, tip);
-    mainRotorGroup.add(arm);
-  }
-
-  const blurDisc = new Mesh(new RingGeometry(1.1, 6.8, 36), rotorDiscMat);
-  blurDisc.rotation.x = -Math.PI / 2;
-  blurDisc.position.y = 0.03;
-  mainRotorGroup.add(blurDisc);
-  root.add(mainRotorGroup);
-
-  // 5. Cable-Rigged Bambi Water Drop Bucket under belly
+  // Cable-Rigged Pendulum Firefighting Bambi Water Bucket beneath belly
   const bucketRigGroup = new Group();
-  bucketRigGroup.position.set(0, -1.0, 0.2);
+  bucketRigGroup.position.set(0, -1.15, 0.15);
 
-  const cable = new Mesh(new CylinderGeometry(0.025, 0.025, 4.4, 6), darkMetalMat);
-  cable.position.set(0, -2.2, 0);
-  bucketRigGroup.add(cable);
+  // 4-point suspension sling cables + main hoist cable
+  const hoistCable = new Mesh(new CylinderGeometry(0.025, 0.025, 4.1, 6), darkMetalMat);
+  hoistCable.position.set(0, -2.05, 0);
+  bucketRigGroup.add(hoistCable);
 
   const bucketPts = [
-    [0.0, -4.95],
-    [0.42, -4.9],
-    [0.82, -4.3],
-    [0.92, -3.72],
-    [0.86, -3.72],
-    [0.74, -4.3],
-    [0.0, -4.85],
+    [0.0, -5.05],
+    [0.44, -5.0],
+    [0.86, -4.35],
+    [0.98, -3.72],
+    [0.91, -3.72],
+    [0.78, -4.35],
+    [0.0, -4.92],
   ].map(([r, y]) => new Vector2(r, y));
-  const bucketGeo = new LatheGeometry(bucketPts, 16);
-  const bucket = new Mesh(bucketGeo, bucketMat);
-  bucket.castShadow = true;
-  bucketRigGroup.add(bucket);
+  const bucketMesh = new Mesh(new LatheGeometry(bucketPts, 18), bucketMat);
+  bucketMesh.castShadow = true;
+  bucketRigGroup.add(bucketMesh);
+
+  // Reinforcing black harness rim & bottom release dump valve cone
+  const rim = new Mesh(new TorusGeometry(0.95, 0.045, 8, 22), darkMetalMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = -3.74;
+  const dumpValve = new Mesh(new CylinderGeometry(0.28, 0.18, 0.35, 12), darkMetalMat);
+  dumpValve.position.y = -5.12;
+  bucketRigGroup.add(rim, dumpValve);
   root.add(bucketRigGroup);
 
   return {
     root,
-    mainRotorGroup,
-    tailRotorGroup,
+    mainRotorPivot,
+    tailRotorPivot,
     bucketRigGroup,
-    bellyDropOriginLocal: [0, -5.8, 0.2],
+    bellyDropOriginLocal: [0, -6.2, 0.15],
+  };
+}
+
+export async function loadAllVehicleFleet(): Promise<LoadedVehicleFleet | null> {
+  const [carGltf, wheelGltf, heliGltf] = await Promise.all([
+    loadCinematicGLTF('/models/family_car.glb'),
+    loadCinematicGLTF('/models/car_wheel.glb'),
+    loadCinematicGLTF('/models/helicopter.gltf'),
+  ]);
+
+  if (!carGltf || !heliGltf) return null;
+
+  return {
+    suv: buildDetailedSUV(carGltf, wheelGltf),
+    truck1: buildDetailedFireTruck(wheelGltf),
+    truck2: buildDetailedFireTruck(wheelGltf),
+    heli: buildDetailedHelicopter(heliGltf),
   };
 }

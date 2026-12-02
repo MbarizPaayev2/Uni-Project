@@ -215,6 +215,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   );
 
   const campFlameRef = useRef<InstancedMesh | null>(null);
+  const grassIgnitionFlamesRef = useRef<InstancedMesh | null>(null);
   const fireFlamesRef = useRef<InstancedMesh | null>(null);
   const smokePlumeRef = useRef<InstancedMesh | null>(null);
   const emberSparksRef = useRef<InstancedMesh | null>(null);
@@ -421,19 +422,52 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       }
     }
 
-    // 4. Expanding Dry-Grass -> Pine-Canopy Wildfire Flames
+    // 4a. Immediate Dry-Grass Touchdown Ignition Flames around EMBER_LANDING_POS (t >= 23.0s)
+    const gf = grassIgnitionFlamesRef.current;
+    if (gf) {
+      let gCount = 0;
+      if (story.emberLanded && story.grassFireIntensity > 0.015) {
+        const spreadRad = 0.35 + story.grassFireIntensity * 1.75;
+        for (let i = 0; i < 18; i++) {
+          const ang = i * 2.3999;
+          const localDist = Math.sqrt(i / 18) * spreadRad;
+          if (i > 3 && story.grassFireIntensity < (i / 18) * 0.45) continue;
+          const gx = EMBER_LANDING_POS[0] + Math.cos(ang) * localDist;
+          const gz = EMBER_LANDING_POS[2] + Math.sin(ang) * localDist;
+          const gy = sampleTerrainHeight(gx, gz);
+          const fh =
+            (0.48 + (i % 4) * 0.19) *
+            (0.32 + story.grassFireIntensity * 1.15) *
+            (0.84 + 0.16 * Math.sin(waveT * 10.5 + i * 1.7));
+          const wobble = Math.sin(waveT * 7.5 + i * 2.1) * 0.06 * story.windIntensity;
+          dummyPos.set(
+            gx + wobble + story.windIntensity * fh * 0.14,
+            gy + fh * 0.42 + 0.06,
+            gz - story.windIntensity * fh * 0.16
+          );
+          dummyScale.set(fh * 0.68, fh * 1.08, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          gf.setMatrixAt(gCount++, dummyMat);
+        }
+      }
+      gf.count = gCount;
+      gf.visible = gCount > 0;
+      if (gCount > 0) gf.instanceMatrix.needsUpdate = true;
+    }
+
+    // 4. Expanding Dry-Grass -> Pine-Canopy Wildfire Flames (Strictly after ember touchdown!)
     const ff = fireFlamesRef.current;
     if (ff) {
       let count = 0;
-      if (story.wildfireScale > 0.01) {
+      if (story.emberLanded && story.wildfireScale > 0.005) {
         for (let i = 0; i < FIRE_CLUSTER_NODES.length; i++) {
           const node = FIRE_CLUSTER_NODES[i];
-          const progressThreshold = Math.min(1, t >= 19.0 ? (t - 19.0) / 10.0 : 0);
+          const progressThreshold = Math.min(1, Math.max(0, (t - 23.0) / 8.0));
           if (progressThreshold < node.ignitionDelay) continue;
           const age = Math.min(1, (progressThreshold - node.ignitionDelay) * 4.5);
           const heightScale =
             node.baseScale * age * (0.28 + story.wildfireScale * 0.95);
-          if (heightScale < 0.25) continue;
+          if (heightScale < 0.12) continue;
 
           const wy = sampleTerrainHeight(node.x, node.z);
           const windTilt = Math.sin(waveT * 6.5 + node.phase) * 0.25 * story.windIntensity;
@@ -454,14 +488,16 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
 
     if (fireLightRef.current) {
       fireLightRef.current.intensity =
-        story.wildfireScale * (22 + Math.sin(waveT * 11.3) * 4.5);
+        story.emberLanded
+          ? story.wildfireScale * (22 + Math.sin(waveT * 11.3) * 4.5)
+          : 0;
     }
 
     // 5. Buoyant Wind-Sheared Smoke Plumes (from Campfire initially + Wildfire column)
     const sm = smokePlumeRef.current;
     if (sm) {
       let count = 0;
-      // Campfire gentle smoke wisps (t = 0..24s)
+      // Campfire gentle smoke wisps across Scenes 01–04
       if (story.campfireLevel > 0.08) {
         for (let i = 0; i < 8; i++) {
           const cycle = ((waveT * 0.28 + i / 8) % 1);
@@ -476,8 +512,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         }
       }
 
-      // Cohesive billowing wildfire smoke column (56 interlocking rotated puffs, zero dotted gap seams)
-      if (t > 19.2 && (story.wildfireScale > 0.05 || story.wildfireChar > 0.2)) {
+      // Cohesive billowing wildfire smoke column (activates only after ember lands!)
+      if (story.emberLanded && (story.wildfireScale > 0.03 || story.wildfireChar > 0.15)) {
         const smokeWeight = Math.max(story.wildfireScale, story.wildfireChar * 0.5);
         for (let i = 0; i < 56 && count < 64; i++) {
           const cycle = ((waveT * 0.11 + i / 56) % 1);
@@ -668,6 +704,13 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       <instancedMesh
         ref={heroEmberRef}
         args={[unitPlaneGeo, emberMat, 2]}
+        frustumCulled={false}
+      />
+
+      {/* Immediate dry-grass touchdown flames */}
+      <instancedMesh
+        ref={grassIgnitionFlamesRef}
+        args={[unitPlaneGeo, flameMat, 18]}
         frustumCulled={false}
       />
 

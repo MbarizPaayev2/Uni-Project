@@ -13,12 +13,13 @@ import { useSimulationStore } from '@/store/simulationStore';
 
 export type CinematicStatus = 'PLAYING' | 'COMPLETED' | 'SKIPPED';
 
-export const CINEMATIC_TOTAL_DURATION = 44.0;
+export const CINEMATIC_TOTAL_DURATION = 45.0;
 
 interface CinematicStoreState {
   status: CinematicStatus;
   elapsedSec: number;
   isMuted: boolean;
+  volume: number;
   replayNonce: number;
   hasCompletedOnce: boolean;
 
@@ -29,12 +30,14 @@ interface CinematicStoreState {
   replayIntro: () => void;
   toggleMute: () => void;
   setMuted: (muted: boolean) => void;
+  setVolume: (volume: number) => void;
 }
 
 export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
   status: 'PLAYING',
   elapsedSec: 0,
   isMuted: true,
+  volume: 0.85,
   replayNonce: 0,
   hasCompletedOnce: false,
 
@@ -99,4 +102,9 @@ export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
 
   toggleMute: () => set((state) => ({ isMuted: !state.isMuted })),
   setMuted: (muted) => set({ isMuted: muted }),
+  setVolume: (volume) =>
+    set({
+      volume: Math.max(0, Math.min(1, volume)),
+      ...(volume > 0.01 ? { isMuted: false } : {}),
+    }),
 }));
