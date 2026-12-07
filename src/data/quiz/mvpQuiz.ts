@@ -167,4 +167,36 @@ export const mvpQuizQuestions: QuizQuestion[] = [
     section: 'Section C',
     difficulty: 'basic',
   },
+  {
+    id: 16,
+    text: 'Yanacaq nəmliyi (FMC) aşağı düşdükdə (məsələn, 6–8% olduqda) meşə ekosistemində nə baş verir?',
+    options: [
+      'Alovlanma ehtimalı kəskin artır, yanğın cəbhəsi daha sürətli və şiddətli yayılır',
+      'Yanğın yalnız yer altında qalır və səthə çıxmır',
+      'Külək sürəti avtomatik olaraq sıfıra enir',
+      'Ağacların yanması tamamilə dayanır',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Quru bitki örtüyü (aşağı FMC) alovun bitkiləri qurutması üçün tələb olunan istilik enerjisini azaldır; nəticədə həm alışma tezləşir, həm də yayılma sürəti artır.',
+    sourceTag: 'RESEARCH-ENRICHED',
+    section: 'Simulation',
+    difficulty: 'applied',
+  },
+  {
+    id: 17,
+    text: '3D simulyasiyada və taktiki ssenarilərdə müdafiə zolağının (firebreak) əsas rolu nədir?',
+    options: [
+      'Küləyin istiqamətini əks tərəfə çevirmək',
+      'Yanacaq zəncirini kəsərək yanğının qorunan zonaya keçməsini ləngitmək və ya dayandırmaq',
+      'Yalnız tüstünün rəngini dəyişmək',
+      'Temperaturu yüksəltmək',
+    ],
+    correctIndex: 1,
+    explanation:
+      'Müdafiə zolağı yanacaq üçbucağının "yanacaq" elementini aradan qaldırır; güclü külək közərtini zolağın üzərindən atmazsa, yerüstü yanğın cəbhəsi burada dayanır.',
+    sourceTag: 'RESEARCH-ENRICHED',
+    section: 'Simulation',
+    difficulty: 'applied',
+  },
 ];

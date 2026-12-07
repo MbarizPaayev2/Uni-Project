@@ -89,6 +89,8 @@ export const ScenarioMissionOverlay: React.FC = () => {
   const exitScenario = useScenarioStore((s) => s.exitScenario);
   const resetCameraToScenario = useScenarioStore((s) => s.resetCameraToScenario);
   const dismissToast = useScenarioStore((s) => s.dismissToast);
+  const autoCarveContainmentCorridor = useScenarioStore((s) => s.autoCarveContainmentCorridor);
+  const autoWaterFrontline = useScenarioStore((s) => s.autoWaterFrontline);
 
   const metrics = useSimulationStore((s) => s.metrics);
   const params = useSimulationStore((s) => s.params);
@@ -96,6 +98,43 @@ export const ScenarioMissionOverlay: React.FC = () => {
   const setTickRate = useSimulationStore((s) => s.setTickRate);
 
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'objectives' | 'map'>('none');
+  const [topDownView, setTopDownView] = useState(false);
+
+  const toggleTopDownView = React.useCallback(() => {
+    if (!scenario) return;
+    if (topDownView) {
+      resetCameraToScenario();
+      setTopDownView(false);
+    } else {
+      const tx = scenario.cameraView.target[0];
+      const ty = scenario.cameraView.target[1];
+      const tz = scenario.cameraView.target[2];
+      useSimulationStore.getState().requestCameraFocus(
+        [tx, ty + 175, tz + 48],
+        [tx, ty, tz]
+      );
+      setTopDownView(true);
+    }
+  }, [scenario, topDownView, resetCameraToScenario]);
+
+  React.useEffect(() => {
+    if (phase !== 'ACTIVE' && phase !== 'OBJECTIVE_COMPLETED' && phase !== 'PAUSED') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === '1') setActiveTool('NONE');
+      else if (e.key === '2') setActiveTool('WATER');
+      else if (e.key === '3') setActiveTool('FIREBREAK');
+      else if (e.key === 't' || e.key === 'T') toggleTopDownView();
+      else if (e.key === ' ') {
+        e.preventDefault();
+        if (phase === 'PAUSED') resumeScenario();
+        else pauseScenario();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [phase, setActiveTool, toggleTopDownView, pauseScenario, resumeScenario]);
 
   // Keyboard shortcuts during mission (Escape cancels firebreak anchor or toggles Pause)
   useEffect(() => {
@@ -194,6 +233,33 @@ export const ScenarioMissionOverlay: React.FC = () => {
               <span className="text-amber-300 font-semibold">
                 {scenario.resources.firebreakInitial} Vahid
               </span>
+            </div>
+          </div>
+
+          {/* 3-Step Interactive Guide inside Briefing */}
+          <div className="rounded-hud border border-amber-500/40 bg-amber-950/20 p-3 space-y-2">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-amber-300 block">
+              Necə Oynanılır? (3 Addımlı Bələdçi)
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="rounded bg-forest-950/75 border border-forest-700/50 p-2">
+                <span className="font-mono font-bold text-amber-300 block">1. Zolaq Aç [3]</span>
+                <span className="text-text-secondary">
+                  Mavi dəhlizdə 2 nöqtə seçin (və ya <b>Dəhlizi Qaz</b> basın).
+                </span>
+              </div>
+              <div className="rounded bg-forest-950/75 border border-forest-700/50 p-2">
+                <span className="font-mono font-bold text-sky-300 block">2. Su At [2]</span>
+                <span className="text-text-secondary">
+                  Xəritədə/3D-də alovun üstünə klikləyin (və ya <b>Cəbhəyə Su At</b>).
+                </span>
+              </div>
+              <div className="rounded bg-forest-950/75 border border-forest-700/50 p-2">
+                <span className="font-mono font-bold text-emerald-300 block">3. Sabitləşdir</span>
+                <span className="text-text-secondary">
+                  Məqsədlər HAZIR olduqda sabitləşmə sayğacı qalibiyyəti təsdiqləyir.
+                </span>
+              </div>
             </div>
           </div>
 
@@ -318,15 +384,35 @@ export const ScenarioMissionOverlay: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setTickRate(tickRate <= 250 ? 500 : 250)}
+            onClick={() =>
+              setTickRate(tickRate >= 900 ? 500 : tickRate >= 400 ? 250 : 1100)
+            }
             className="px-2 py-1 rounded text-[11px] font-mono border border-forest-600/60 bg-forest-950/75 text-text-secondary hover:text-text-primary"
-            title="Simulyasiya sürətini dəyiş (1× / 2×)"
+            title="Simulyasiya sürətini dəyiş (0.5× / 1× / 2×)"
+            data-testid="scenario-speed-btn"
           >
-            {tickRate <= 250 ? '2×' : '1×'}
+            {tickRate >= 900 ? '0.5×' : tickRate >= 400 ? '1×' : '2×'}
           </button>
           <button
             type="button"
-            onClick={resetCameraToScenario}
+            onClick={toggleTopDownView}
+            data-testid="scenario-topdown-btn"
+            className={[
+              'px-2 py-1 rounded text-[11px] font-mono border transition-colors',
+              topDownView
+                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                : 'border-forest-600/60 bg-forest-950/75 text-text-secondary hover:text-text-primary',
+            ].join(' ')}
+            title="Yuxarıdan aydın taktiki baxış (T)"
+          >
+            Quşbaxışı
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTopDownView(false);
+              resetCameraToScenario();
+            }}
             className="p-1.5 rounded border border-forest-600/60 bg-forest-950/75 text-text-secondary hover:text-text-primary"
             title="Kameranızı missiya baxışına qaytar"
             aria-label="Kameranızı sıfırla"
@@ -540,6 +626,27 @@ export const ScenarioMissionOverlay: React.FC = () => {
       {/* ── BOTTOM CENTER RESPONSE TOOLS & RESOURCE DOCK ── */}
       {(phase === 'ACTIVE' || phase === 'OBJECTIVE_COMPLETED') && (
         <div className="pointer-events-none flex flex-col items-center gap-1.5">
+          {/* Live Contextual Step-by-Step Guide Banner */}
+          <div
+            data-testid="scenario-guide-banner"
+            className="pointer-events-auto px-3.5 py-1.5 rounded-full bg-amber-950/85 border border-amber-400/50 text-[11px] font-medium text-amber-100 shadow-md text-center max-w-[95vw]"
+          >
+            {(() => {
+              const fbObj = objectives.find(
+                (o) =>
+                  o.id.toLowerCase().includes('firebreak') ||
+                  o.titleAz.toLowerCase().includes('zola')
+              );
+              if (fbObj && fbObj.status !== 'COMPLETED') {
+                return 'Bələdçi (1/3): Mavi dəhlizin 2 ucuna klikləyib zolaq çəkin — və ya "Dəhlizi Qaz (Demo)" düyməsini basın.';
+              }
+              if (metrics.activeBurningCount > 0) {
+                return 'Bələdçi (2/3): İndi Su Müdaxiləsi [2] ilə alova klikləyin — və ya "Cəbhəyə Su At (Demo)" basın.';
+              }
+              return 'Bələdçi (3/3): Əla! Yanğın sabitləşdirilir — qalibiyyət sayğacının bitməsini gözləyin.';
+            })()}
+          </div>
+
           {lastToolFeedbackAz && (
             <div className="pointer-events-auto px-3 py-1 rounded-full bg-[rgba(10,26,13,0.88)] border border-forest-600/50 text-[11px] font-mono text-text-secondary text-center max-w-full truncate">
               {firebreakHasAnchor
@@ -565,7 +672,7 @@ export const ScenarioMissionOverlay: React.FC = () => {
                   : 'bg-forest-950/75 text-text-secondary border-forest-700/60 hover:text-text-primary',
               ].join(' ')}
             >
-              Baxış
+              Baxış <span className="opacity-60 font-mono text-[10px]">[1]</span>
             </button>
 
             {/* Water Suppression tool + tank gauge */}
@@ -581,7 +688,7 @@ export const ScenarioMissionOverlay: React.FC = () => {
               ].join(' ')}
             >
               <div className="flex items-center justify-between gap-2 font-semibold">
-                <span>Su Müdaxiləsi</span>
+                <span>Su Müdaxiləsi <span className="opacity-60 font-mono text-[10px]">[2]</span></span>
                 <span className="font-mono text-[10px] text-sky-300">
                   {waterCooldown > 0.1
                     ? `${waterCooldown.toFixed(1)}s`
@@ -609,7 +716,7 @@ export const ScenarioMissionOverlay: React.FC = () => {
               ].join(' ')}
             >
               <div className="flex items-center justify-between gap-2 font-semibold">
-                <span>Yanğın Zolağı</span>
+                <span>Yanğın Zolağı <span className="opacity-60 font-mono text-[10px]">[3]</span></span>
                 <span className="font-mono text-[10px] text-amber-300">
                   {firebreakCooldown > 0.1
                     ? `${firebreakCooldown.toFixed(1)}s`
@@ -633,6 +740,30 @@ export const ScenarioMissionOverlay: React.FC = () => {
                 Xətti Ləğv Et
               </button>
             )}
+
+            {/* 1-Click Guided Demo / Assist Buttons */}
+            <div className="flex items-center gap-1.5 border-l border-forest-700/60 pl-2">
+              <button
+                type="button"
+                onClick={() => autoCarveContainmentCorridor()}
+                disabled={firebreakCooldown > 0.1 || firebreakRemaining < 5}
+                data-testid="demo-carve-btn"
+                className="px-2.5 py-2 rounded text-[11px] font-mono font-semibold bg-amber-500/20 border border-amber-400/60 text-amber-200 hover:bg-amber-500/30 disabled:opacity-40 transition-colors"
+                title="Avtomatik olaraq müdafiə dəhlizini qaz (Demo / Kömək)"
+              >
+                Dəhlizi Qaz (Demo)
+              </button>
+              <button
+                type="button"
+                onClick={() => autoWaterFrontline()}
+                disabled={waterCooldown > 0.1 || waterRemaining < 10}
+                data-testid="demo-water-btn"
+                className="px-2.5 py-2 rounded text-[11px] font-mono font-semibold bg-sky-500/20 border border-sky-400/60 text-sky-200 hover:bg-sky-500/30 disabled:opacity-40 transition-colors"
+                title="Ən aktiv alov cəbhəsinə su at (Demo / Kömək)"
+              >
+                Cəbhəyə Su At (Demo)
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -765,6 +896,31 @@ export const ScenarioMissionOverlay: React.FC = () => {
                   {formatClock(evaluation.elapsedSimSeconds)} · {evaluation.firebreakCellsBuilt * 20}m
                 </span>
               </div>
+            </div>
+
+            {/* Cause-and-Effect Tactical Decision Analysis */}
+            <div
+              className="rounded-hud border border-forest-700/60 bg-forest-950/70 p-3.5 space-y-2"
+              data-testid="scenario-tactical-debrief"
+            >
+              <span className="text-[11px] font-mono uppercase text-amber-300 block">
+                Qərarların və Nəticələrin Təhlili
+              </span>
+              <ul className="space-y-1.5 text-xs text-text-secondary list-disc list-inside leading-relaxed">
+                <li>
+                  {evaluation.containmentCoveragePct >= 65
+                    ? `Müdafiə zolağı vaxtında (${evaluation.containmentCoveragePct}%) açıldığı üçün əsas yanğın cəbhəsinin irəliləməsi məhdudlaşdırıldı.`
+                    : `Müdafiə zolağı tam qapanmadığı üçün (${evaluation.containmentCoveragePct}%) alov boşluqlardan yayılmağa davam etdi.`}
+                </li>
+                <li>
+                  {evaluation.protectedIntegrityPct >= 95
+                    ? `Qorunan obyektlər tam (${evaluation.protectedIntegrityPct}%) mühafizə olundu.`
+                    : `Yanğın mühafizə perimetrinə yaxınlaşdığı üçün obyekt bütövlüyü ${evaluation.protectedIntegrityPct}%-ə düşdü.`}
+                </li>
+                <li>
+                  {`${formatClock(evaluation.elapsedSimSeconds)} ərzində ${evaluation.firebreakCellsBuilt * 20}m müdafiə xətti çəkildi; ümumi yanmış sahə ${evaluation.burnedHectares.toFixed(2)} ha təşkil etdi.`}
+                </li>
+              </ul>
             </div>
 
             {/* Objectives breakdown + recommendations */}

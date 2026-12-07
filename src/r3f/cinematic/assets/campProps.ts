@@ -1,6 +1,6 @@
 // ============================================================
 // Grounded Realistic Campsite Assembly, Collectible Cleanup Props,
-// Charcoal Grill + Stone Campfire & Curved Dirt Forest Road
+// Blender 5.3 GLB Picnic/BBQ Gear & Curved Dirt Forest Road
 // Every GLTF prop is scaled accurately in meters via Box3 bounds.
 // ============================================================
 
@@ -16,7 +16,6 @@ import {
   DoubleSide,
   ExtrudeGeometry,
   Group,
-  LatheGeometry,
   Mesh,
   MeshStandardMaterial,
   Object3D,
@@ -24,8 +23,6 @@ import {
   RepeatWrapping,
   Shape,
   SphereGeometry,
-  TorusGeometry,
-  Vector2,
   Vector3,
 } from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -143,7 +140,7 @@ export function buildDirtRoadGeometry(): BufferGeometry {
 export interface CollectiblePropItem {
   group: Group;
   restPos: Vector3;
-  collectStartT: number; // elapsed seconds when picked up & placed into pack/basket
+  collectStartT: number;
   collectEndT: number;
   targetCarrier: 'basket' | 'cooler';
 }
@@ -152,11 +149,14 @@ export interface CampSiteAssembly {
   root: Group;
   blanketMesh: Mesh;
   blanketTex: CanvasTexture;
+  tentGroup: Group;
   basketGroup: Group;
   coolerGroup: Group;
+  coolerLidPivot: Object3D | null;
   backpackGroup: Group;
   backpackSmallGroup: Group;
   meatGroup: Group;
+  bbqLidPivot: Object3D | null;
   bbqCoalMat: MeshStandardMaterial;
   collectibles: CollectiblePropItem[];
   dryGrassGroup: Group;
@@ -179,6 +179,16 @@ export async function buildCampSiteAssembly(
   const [
     tableGltf,
     chairGltf,
+    tentGltf,
+    bbqGltf,
+    coolerGltf,
+    basketGltf,
+    trashBagGltf,
+    firstAidGltf,
+    lanternGltf,
+    thermosGltf,
+    stumpGltf,
+    fallenLogGltf,
     plateGltf,
     bottleGltf,
     panGltf,
@@ -186,8 +196,18 @@ export async function buildCampSiteAssembly(
     backpackGltf,
     bonfireGltf,
   ]: Array<GLTF | null> = await Promise.all([
-    loadCinematicGLTF('/models/table.glb'),
-    loadCinematicGLTF('/models/chair.glb'),
+    loadCinematicGLTF('/models/picnic_table.glb'),
+    loadCinematicGLTF('/models/camping_chair.glb'),
+    loadCinematicGLTF('/models/camping_tent.glb'),
+    loadCinematicGLTF('/models/bbq_grill.glb'),
+    loadCinematicGLTF('/models/cooler_box.glb'),
+    loadCinematicGLTF('/models/picnic_basket.glb'),
+    loadCinematicGLTF('/models/trash_bag.glb'),
+    loadCinematicGLTF('/models/first_aid_kit.glb'),
+    loadCinematicGLTF('/models/camping_lantern.glb'),
+    loadCinematicGLTF('/models/thermos_bottle.glb'),
+    loadCinematicGLTF('/models/tree_stump.glb'),
+    loadCinematicGLTF('/models/fallen_log.glb'),
     loadCinematicGLTF('/models/plate.glb'),
     loadCinematicGLTF('/models/bottle.glb'),
     loadCinematicGLTF('/models/pan.glb'),
@@ -197,19 +217,8 @@ export async function buildCampSiteAssembly(
   ]);
 
   const woodMat = new MeshStandardMaterial({ color: '#78502d', roughness: 0.85 });
-  const aluminumMat = new MeshStandardMaterial({
-    color: '#cbd5e1',
-    roughness: 0.24,
-    metalness: 0.86,
-  });
-  const enamelBlackMat = new MeshStandardMaterial({
-    color: '#1e2024',
-    roughness: 0.42,
-    metalness: 0.65,
-  });
-  const meatMat = new MeshStandardMaterial({ color: '#8a3418', roughness: 0.62 });
 
-  // ── 1. Grounded Rustic Folding Picnic Table + 2 Wooden Camp Chairs ─────
+  // ── 1. A-Frame Timber Picnic Table + 2 Navy Folding Camping Chairs ──────
   const tableX = picnicCenterX - 1.35;
   const tableZ = picnicCenterZ - 0.15;
   const tableGroundY = sampleTerrainHeight(tableX, tableZ);
@@ -219,18 +228,10 @@ export async function buildCampSiteAssembly(
   tableGroup.rotation.y = 0.22;
   if (tableGltf) {
     const tObj = cloneIsolatedGLTF(tableGltf, true);
-    normalizePropToWidth(tObj, 1.32);
-    tObj.traverse((o) => {
-      const m = o as Mesh;
-      if (m.isMesh && m.material) {
-        const std = m.material as MeshStandardMaterial;
-        if (std.color) std.color.set('#7a5230');
-      }
-    });
+    normalizePropToWidth(tObj, 1.85);
     tableGroup.add(tObj);
   } else {
-    const topGeo = new CylinderGeometry(0.68, 0.68, 0.06, 16);
-    const topMesh = new Mesh(topGeo, woodMat);
+    const topMesh = new Mesh(new CylinderGeometry(0.68, 0.68, 0.06, 16), woodMat);
     topMesh.position.y = 0.72;
     topMesh.castShadow = true;
     tableGroup.add(topMesh);
@@ -242,8 +243,8 @@ export async function buildCampSiteAssembly(
   const tableTopY = tBox.max.y;
 
   const chairOffsets: Array<{ dx: number; dz: number; lookRot: number }> = [
-    { dx: -0.95, dz: 0.18, lookRot: Math.PI / 2 + 0.1 },
-    { dx: 0.15, dz: -0.95, lookRot: 0.15 },
+    { dx: -1.18, dz: 0.35, lookRot: Math.PI / 2 + 0.12 },
+    { dx: 0.28, dz: -1.15, lookRot: 0.18 },
   ];
   const chairSeatPositions: Array<[number, number, number]> = [];
   for (const ch of chairOffsets) {
@@ -255,7 +256,7 @@ export async function buildCampSiteAssembly(
     cg.rotation.y = ch.lookRot;
     if (chairGltf) {
       const cObj = cloneIsolatedGLTF(chairGltf, true);
-      normalizePropToHeight(cObj, 0.82);
+      normalizePropToHeight(cObj, 0.88);
       cg.add(cObj);
     } else {
       const seat = new Mesh(new CylinderGeometry(0.24, 0.24, 0.44, 12), woodMat);
@@ -266,7 +267,7 @@ export async function buildCampSiteAssembly(
     chairSeatPositions.push([cx, cy, cz]);
   }
 
-  // ── 2. Checkered Picnic Blanket draped on clearing grass (packed up cleanly!) ──
+  // ── 2. Checkered Picnic Blanket + Olive Dome Tent ───────────────────────
   const matX = picnicCenterX + 0.72;
   const matZ = picnicCenterZ + 0.95;
   const matY = sampleTerrainHeight(matX, matZ);
@@ -291,96 +292,60 @@ export async function buildCampSiteAssembly(
   blanketMesh.receiveShadow = true;
   root.add(blanketMesh);
 
-  // ── 3. Recognizable Kettle Barbecue Grill + Glowing Coal Bed + Skewers ───
+  const tentGroup = new Group();
+  const tentX = picnicCenterX - 3.6;
+  const tentZ = picnicCenterZ + 2.4;
+  tentGroup.position.set(tentX, sampleTerrainHeight(tentX, tentZ), tentZ);
+  tentGroup.rotation.y = 0.65;
+  if (tentGltf) {
+    const tMesh = cloneIsolatedGLTF(tentGltf, true);
+    normalizePropToWidth(tMesh, 2.55);
+    tentGroup.add(tMesh);
+  }
+  root.add(tentGroup);
+
+  // ── 3. Kettle Barbecue Grill (Blender GLB) + Glowing Coal Bed + Skewers ──
   const grillX = campfireX - 1.38;
   const grillZ = campfireZ + 0.55;
   const grillY = sampleTerrainHeight(grillX, grillZ);
   const grillGroup = new Group();
   grillGroup.position.set(grillX, grillY, grillZ);
 
-  // Kettle drum lower basin & upper dome lid hinged back
-  const bowlPts = [
-    [0, 0.48],
-    [0.26, 0.52],
-    [0.36, 0.66],
-    [0.38, 0.82],
-    [0.35, 0.82],
-    [0.33, 0.67],
-    [0, 0.52],
-  ].map(([r, y]) => new Vector2(r, y));
-  const kettleBowl = new Mesh(new LatheGeometry(bowlPts, 18), enamelBlackMat);
-  kettleBowl.castShadow = true;
-  grillGroup.add(kettleBowl);
-
-  // Open side lid leaning back
-  const lidPts = [
-    [0.37, 0.0],
-    [0.34, 0.14],
-    [0.18, 0.24],
-    [0.0, 0.26],
-  ].map(([r, y]) => new Vector2(r, y));
-  const lidMesh = new Mesh(new LatheGeometry(lidPts, 16), enamelBlackMat);
-  lidMesh.position.set(0, 0.86, -0.32);
-  lidMesh.rotation.x = -1.1;
-  grillGroup.add(lidMesh);
-
-  // Rear steel lid-hinge strap + pivot pin joining kettle rim to opened lid
-  const hingeBracket = new Mesh(new CylinderGeometry(0.016, 0.016, 0.14, 8), aluminumMat);
-  hingeBracket.position.set(0, 0.83, -0.35);
-  hingeBracket.rotation.x = -0.38;
-  const hingePin = new Mesh(new CylinderGeometry(0.014, 0.014, 0.12, 8), aluminumMat);
-  hingePin.rotation.z = Math.PI / 2;
-  hingePin.position.set(0, 0.8, -0.36);
-  grillGroup.add(hingeBracket, hingePin);
-
-  // 3 steel legs & brace
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * Math.PI * 2 + 0.4;
-    const leg = new Mesh(new CylinderGeometry(0.016, 0.014, 0.62, 8), aluminumMat);
-    leg.position.set(Math.cos(a) * 0.22, 0.28, Math.sin(a) * 0.22);
-    leg.rotation.z = Math.cos(a) * 0.14;
-    leg.rotation.x = -Math.sin(a) * 0.14;
-    grillGroup.add(leg);
-  }
-
-  // Hot glowing charcoal briquettes + chrome grate bars
   const bbqCoalMat = new MeshStandardMaterial({
     color: '#451205',
     emissive: '#ff5500',
     emissiveIntensity: 1.4,
     roughness: 0.9,
   });
-  const coalBed = new Mesh(new CylinderGeometry(0.32, 0.24, 0.07, 14), bbqCoalMat);
-  coalBed.position.y = 0.69;
-  grillGroup.add(coalBed);
 
-  for (let gi = -0.26; gi <= 0.26; gi += 0.075) {
-    const len = Math.sqrt(Math.max(0.02, 0.34 * 0.34 - gi * gi)) * 2;
-    const bar = new Mesh(new CylinderGeometry(0.008, 0.008, len, 6), aluminumMat);
-    bar.rotation.z = Math.PI / 2;
-    bar.position.set(0, 0.81, gi);
-    grillGroup.add(bar);
-  }
+  let bbqLidPivot: Object3D | null = null;
+  let meatGroup = new Group();
 
-  // Cooking skewers with meat cuts resting cleanly on grate
-  const meatGroup = new Group();
-  meatGroup.position.set(0, 0.835, 0);
-  for (const sz of [-0.1, 0.08]) {
-    const skewer = new Mesh(new CylinderGeometry(0.008, 0.008, 0.62, 6), aluminumMat);
-    skewer.rotation.z = Math.PI / 2;
-    skewer.position.z = sz;
-    meatGroup.add(skewer);
-    for (const mx of [-0.12, 0, 0.12]) {
-      const cut = new Mesh(new SphereGeometry(0.042, 8, 6), meatMat);
-      cut.scale.set(1.0, 0.72, 1.15);
-      cut.position.set(mx, 0, sz);
-      meatGroup.add(cut);
+  if (bbqGltf) {
+    const gObj = cloneIsolatedGLTF(bbqGltf, true);
+    normalizePropToHeight(gObj, 0.96);
+    bbqLidPivot = gObj.getObjectByName('BBQ_Lid') ?? null;
+    if (bbqLidPivot) {
+      bbqLidPivot.rotation.x = -0.95; // hinged open during cooking & left unsealed
     }
+    const foundMeat = gObj.getObjectByName('MeatSkewers');
+    if (foundMeat) {
+      meatGroup = foundMeat as Group;
+    }
+    const foundCoal = gObj.getObjectByName('BBQ_Coal') as Mesh | undefined;
+    if (foundCoal && foundCoal.isMesh) {
+      foundCoal.material = bbqCoalMat;
+    }
+    grillGroup.add(gObj);
+  } else {
+    const coalBed = new Mesh(new CylinderGeometry(0.32, 0.24, 0.07, 14), bbqCoalMat);
+    coalBed.position.y = 0.69;
+    grillGroup.add(coalBed);
+    grillGroup.add(meatGroup);
   }
-  grillGroup.add(meatGroup);
   root.add(grillGroup);
 
-  // ── 4. Stone-Ringed Campfire Pit (The critical mistake left burning!) ──
+  // ── 4. Stone-Ringed Campfire Pit (Forgotten embers beside BBQ) ─────────
   const cfY = sampleTerrainHeight(campfireX, campfireZ);
   const stoneMat = new MeshStandardMaterial({ color: '#6b706a', roughness: 0.92 });
   const ashMat = new MeshStandardMaterial({ color: '#29221d', roughness: 0.96 });
@@ -407,52 +372,38 @@ export async function buildCampSiteAssembly(
     normalizePropToWidth(logs, 0.92);
     logs.position.set(campfireX, cfY + 0.04, campfireZ);
     root.add(logs);
-  } else {
-    for (let i = 0; i < 4; i++) {
-      const log = new Mesh(new CylinderGeometry(0.06, 0.075, 0.85, 8), woodMat);
-      log.rotation.z = Math.PI / 2 - 0.18;
-      log.rotation.y = (i / 4) * Math.PI + 0.3;
-      log.position.set(campfireX, cfY + 0.1, campfireZ);
-      root.add(log);
-    }
   }
 
-  // ── 5. Sculpted Insulated Cooler Box & Wicker Picnic Basket ────────────
+  // Natural tree stump & fallen log framing the glade
+  if (stumpGltf) {
+    const stump = cloneIsolatedGLTF(stumpGltf, true);
+    normalizePropToHeight(stump, 0.72);
+    const sx = picnicCenterX + 4.3;
+    const sz = picnicCenterZ - 1.9;
+    stump.position.set(sx, sampleTerrainHeight(sx, sz) - 0.03, sz);
+    root.add(stump);
+  }
+  if (fallenLogGltf) {
+    const flog = cloneIsolatedGLTF(fallenLogGltf, true);
+    normalizePropToWidth(flog, 2.8);
+    const lx = picnicCenterX + 3.8;
+    const lz = picnicCenterZ + 3.6;
+    flog.position.set(lx, sampleTerrainHeight(lx, lz) - 0.04, lz);
+    flog.rotation.y = 0.55;
+    root.add(flog);
+  }
+
+  // ── 5. Red Cooler Box (Blender GLB) & Wicker Picnic Basket ─────────────
   const coolerGroup = new Group();
-  const cShape = new Shape();
-  cShape.moveTo(-0.24, 0);
-  cShape.lineTo(0.24, 0);
-  cShape.quadraticCurveTo(0.28, 0, 0.28, 0.04);
-  cShape.lineTo(0.28, 0.28);
-  cShape.quadraticCurveTo(0.28, 0.33, 0.24, 0.33);
-  cShape.lineTo(-0.24, 0.33);
-  cShape.quadraticCurveTo(-0.28, 0.33, -0.28, 0.28);
-  cShape.lineTo(-0.28, 0.04);
-  cShape.quadraticCurveTo(-0.28, 0, -0.24, 0);
-  cShape.closePath();
-  const cGeo = new ExtrudeGeometry(cShape, {
-    depth: 0.34,
-    bevelEnabled: true,
-    bevelThickness: 0.025,
-    bevelSize: 0.025,
-    bevelSegments: 2,
-  });
-  cGeo.translate(0, 0, -0.17);
-  const coolerBody = new Mesh(
-    cGeo,
-    new MeshStandardMaterial({ color: '#0e7490', roughness: 0.38 })
-  );
-  coolerBody.castShadow = true;
-  const coolerLid = new Mesh(
-    new CylinderGeometry(0.18, 0.18, 0.58, 12),
-    new MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35 })
-  );
-  coolerLid.rotation.z = Math.PI / 2;
-  coolerLid.scale.set(0.32, 1.0, 1.08);
-  coolerLid.position.y = 0.34;
-  coolerGroup.add(coolerBody, coolerLid);
-  const coolerStartX = tableX + 0.72;
-  const coolerStartZ = tableZ + 0.45;
+  let coolerLidPivot: Object3D | null = null;
+  if (coolerGltf) {
+    const cObj = cloneIsolatedGLTF(coolerGltf, true);
+    normalizePropToWidth(cObj, 0.62);
+    coolerLidPivot = cObj.getObjectByName('Cooler_Lid') ?? null;
+    coolerGroup.add(cObj);
+  }
+  const coolerStartX = tableX + 0.95;
+  const coolerStartZ = tableZ + 0.52;
   coolerGroup.position.set(
     coolerStartX,
     sampleTerrainHeight(coolerStartX, coolerStartZ),
@@ -461,26 +412,11 @@ export async function buildCampSiteAssembly(
   root.add(coolerGroup);
 
   const basketGroup = new Group();
-  const wickerMat = new MeshStandardMaterial({ color: '#a16c37', roughness: 0.86 });
-  const clothMat = new MeshStandardMaterial({ color: '#dc2626', roughness: 0.85 });
-  const bPts = [
-    [0.0, 0.0],
-    [0.18, 0.0],
-    [0.23, 0.2],
-    [0.21, 0.23],
-    [0.18, 0.2],
-    [0.0, 0.2],
-  ].map(([r, y]) => new Vector2(r, y));
-  const bGeo = new LatheGeometry(bPts, 16);
-  bGeo.scale(1.22, 1.0, 0.85);
-  const bBody = new Mesh(bGeo, wickerMat);
-  bBody.castShadow = true;
-  const bTrim = new Mesh(new CylinderGeometry(0.22, 0.21, 0.035, 16), clothMat);
-  bTrim.scale.set(1.22, 1.0, 0.85);
-  bTrim.position.y = 0.2;
-  const bHandle = new Mesh(new TorusGeometry(0.18, 0.018, 8, 16, Math.PI), wickerMat);
-  bHandle.position.y = 0.22;
-  basketGroup.add(bBody, bTrim, bHandle);
+  if (basketGltf) {
+    const bObj = cloneIsolatedGLTF(basketGltf, true);
+    normalizePropToWidth(bObj, 0.52);
+    basketGroup.add(bObj);
+  }
   basketGroup.position.set(matX - 0.55, sampleTerrainHeight(matX - 0.55, matZ - 0.25), matZ - 0.25);
   root.add(basketGroup);
 
@@ -509,8 +445,8 @@ export async function buildCampSiteAssembly(
   backpackSmallGroup.rotation.y = 0.45;
   root.add(backpackGroup, backpackSmallGroup);
 
-  // ── 6. Collectible Plates, Bottles, Pans, Pots & Food Items ────────────
-  // Each vanishes into basket / cooler cleanly between t=11.4..14.8s so Scene 03/04 leaves ZERO litter!
+  // ── 6. Collectible Plates, Bottles, Trash Bag, Lantern, First Aid, Thermos ─
+  // Collected cleanly during Act 3 (t = 61.5 .. 71.0s) so ZERO litter remains when SUV leaves!
   const collectibles: CollectiblePropItem[] = [];
   const registerItem = (
     obj: Object3D,
@@ -534,7 +470,6 @@ export async function buildCampSiteAssembly(
     });
   };
 
-  // Plates & drinks on picnic table
   if (plateGltf) {
     for (const [idx, ox, oz] of [
       [0, -0.32, 0.18],
@@ -543,36 +478,62 @@ export async function buildCampSiteAssembly(
     ] as Array<[number, number, number]>) {
       const p = cloneIsolatedGLTF(plateGltf, true);
       normalizePropToWidth(p, 0.24);
-      registerItem(p, tableX + ox, tableTopY + 0.005, tableZ + oz, 11.4 + idx * 0.45, 12.1 + idx * 0.45, 'basket');
+      registerItem(p, tableX + ox, tableTopY + 0.005, tableZ + oz, 61.2 + idx * 0.9, 63.2 + idx * 0.9, 'basket');
     }
     const pMat = cloneIsolatedGLTF(plateGltf, true);
     normalizePropToWidth(pMat, 0.22);
-    registerItem(pMat, matX + 0.18, sampleTerrainHeight(matX + 0.18, matZ + 0.08) + 0.05, matZ + 0.08, 12.6, 13.4, 'basket');
+    registerItem(pMat, matX + 0.18, sampleTerrainHeight(matX + 0.18, matZ + 0.08) + 0.05, matZ + 0.08, 63.8, 65.5, 'basket');
   }
 
   if (bottleGltf) {
     const b1 = cloneIsolatedGLTF(bottleGltf, true);
     normalizePropToHeight(b1, 0.25);
-    registerItem(b1, tableX - 0.05, tableTopY + 0.005, tableZ - 0.12, 12.3, 13.0, 'cooler');
+    registerItem(b1, tableX - 0.05, tableTopY + 0.005, tableZ - 0.12, 62.6, 64.4, 'cooler');
 
     const b2 = cloneIsolatedGLTF(bottleGltf, true);
     normalizePropToHeight(b2, 0.24);
-    registerItem(b2, matX - 0.15, sampleTerrainHeight(matX - 0.15, matZ + 0.25) + 0.05, matZ + 0.25, 13.1, 13.8, 'basket');
+    registerItem(b2, matX - 0.15, sampleTerrainHeight(matX - 0.15, matZ + 0.25) + 0.05, matZ + 0.25, 64.5, 66.2, 'basket');
+  }
+
+  if (thermosGltf) {
+    const th = cloneIsolatedGLTF(thermosGltf, true);
+    normalizePropToHeight(th, 0.3);
+    registerItem(th, tableX - 0.42, tableTopY + 0.005, tableZ + 0.12, 65.0, 66.8, 'cooler');
+  }
+
+  if (lanternGltf) {
+    const ln = cloneIsolatedGLTF(lanternGltf, true);
+    normalizePropToHeight(ln, 0.34);
+    registerItem(ln, tableX + 0.44, tableTopY + 0.005, tableZ - 0.06, 66.0, 67.8, 'basket');
+  }
+
+  if (firstAidGltf) {
+    const fa = cloneIsolatedGLTF(firstAidGltf, true);
+    normalizePropToWidth(fa, 0.32);
+    registerItem(fa, tableX - 0.12, tableTopY + 0.005, tableZ + 0.3, 66.5, 68.3, 'cooler');
+  }
+
+  if (trashBagGltf) {
+    const tb = cloneIsolatedGLTF(trashBagGltf, true);
+    normalizePropToHeight(tb, 0.46);
+    const tx = matX + 1.05;
+    const tz = matZ - 0.42;
+    registerItem(tb, tx, sampleTerrainHeight(tx, tz), tz, 67.4, 69.8, 'cooler');
   }
 
   if (panGltf) {
     const pan = cloneIsolatedGLTF(panGltf, true);
     normalizePropToWidth(pan, 0.36);
-    registerItem(pan, tableX + 0.05, tableTopY + 0.005, tableZ + 0.05, 12.9, 13.7, 'cooler');
+    registerItem(pan, tableX + 0.05, tableTopY + 0.005, tableZ + 0.05, 65.4, 67.2, 'cooler');
   }
 
   if (potGltf) {
     const pot = cloneIsolatedGLTF(potGltf, true);
     normalizePropToWidth(pot, 0.28);
-    registerItem(pot, tableX - 0.35, tableTopY + 0.005, tableZ - 0.24, 13.3, 14.1, 'cooler');
+    registerItem(pot, tableX - 0.35, tableTopY + 0.005, tableZ - 0.24, 66.8, 68.8, 'cooler');
   }
 
-  // ── 7. Dry Golden Meadow Grass Tussocks & Tinder Twigs [EMBER_LANDING_POS] ──
+  // ── 7. Dry Golden Meadow Grass, Tinder Twigs & Wildflowers [EMBER_LANDING_POS] ─
   const dryGrassGroup = new Group();
   const dryGrassMat = new MeshStandardMaterial({
     color: '#8a783d',
@@ -584,7 +545,6 @@ export async function buildCampSiteAssembly(
     roughness: 0.96,
   });
 
-  // Natural gently arcing tapered grass blade (~0.24m length, bends organically outward)
   const bladeShape = new Shape();
   bladeShape.moveTo(-0.022, 0);
   bladeShape.lineTo(0.022, 0);
@@ -623,15 +583,43 @@ export async function buildCampSiteAssembly(
   }
   root.add(dryGrassGroup);
 
+  // Subtle wildflower clusters around the sunlit glade & pond edge
+  const flowerStemMat = new MeshStandardMaterial({ color: '#3b6b33', roughness: 0.88 });
+  const petalColors = ['#c084fc', '#fde047', '#f9a8d4', '#e0f2fe'].map(
+    (c) => new MeshStandardMaterial({ color: c, roughness: 0.72 })
+  );
+  const stemGeo = new CylinderGeometry(0.008, 0.01, 0.26, 5);
+  const blossomGeo = new SphereGeometry(0.035, 6, 5);
+  for (let i = 0; i < 22; i++) {
+    const ang = i * 1.9 + 0.4;
+    const dist = 5.4 + (i % 5) * 1.15;
+    const fx = picnicCenterX + Math.cos(ang) * dist;
+    const fz = picnicCenterZ + Math.sin(ang) * dist;
+    const fy = sampleTerrainHeight(fx, fz);
+    const fl = new Group();
+    fl.position.set(fx, fy, fz);
+    const stem = new Mesh(stemGeo, flowerStemMat);
+    stem.position.y = 0.12;
+    stem.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.08;
+    const head = new Mesh(blossomGeo, petalColors[i % petalColors.length]);
+    head.scale.set(1.2, 0.55, 1.2);
+    head.position.y = 0.25;
+    fl.add(stem, head);
+    root.add(fl);
+  }
+
   return {
     root,
     blanketMesh,
     blanketTex,
+    tentGroup,
     basketGroup,
     coolerGroup,
+    coolerLidPivot,
     backpackGroup,
     backpackSmallGroup,
     meatGroup,
+    bbqLidPivot,
     bbqCoalMat,
     collectibles,
     dryGrassGroup,

@@ -15,6 +15,7 @@ import { SectionScenarioFrame } from '@/components/sections/SectionScenarioFrame
 import { SectionQuizFrame } from '@/components/sections/SectionQuizFrame';
 import { SectionConclusion } from '@/components/sections/SectionConclusion';
 import { useActiveSection } from '@/hooks/useActiveSection';
+import { useGsapScroll } from '@/hooks/useGsapScroll';
 import { useMobileDetect } from '@/hooks/useMobileDetect';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useSimulationWorker } from '@/hooks/useSimulationWorker';
@@ -23,6 +24,7 @@ import { useCinematicStore } from '@/store/cinematicStore';
 import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
 import { CinematicIntroOverlay } from '@/components/cinematic/CinematicIntroOverlay';
+import { PresenterBar } from '@/components/layout/PresenterBar';
 import { ScenarioMissionOverlay } from '@/components/scenarios/ScenarioMissionOverlay';
 
 const SECTION_IDS: readonly SectionId[] = [
@@ -46,6 +48,7 @@ export default function HomePage() {
   useScenarioRunner();
 
   const [orbitActive, setOrbitActive] = useState(false);
+  const [presenterMode, setPresenterMode] = useState(false);
   const [replayNonce, setReplayNonce] = useState(0);
   const appliedMobilePresetRef = useRef(false);
 
@@ -123,6 +126,35 @@ export default function HomePage() {
     scrollToSection(id);
   };
 
+  useGsapScroll(!reducedMotion && !isIntroPlaying);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'p' || e.key === 'P') {
+        if (!isIntroPlaying) setPresenterMode((v) => !v);
+        return;
+      }
+      if (!presenterMode) return;
+      if (e.key === 'Escape') {
+        setPresenterMode(false);
+        return;
+      }
+      const curIdx = SECTION_IDS.indexOf(activeSection);
+      if ((e.key === 'ArrowRight' || e.key === 'PageDown') && curIdx >= 0 && curIdx < SECTION_IDS.length - 1) {
+        e.preventDefault();
+        scrollToSection(SECTION_IDS[curIdx + 1]);
+      } else if ((e.key === 'ArrowLeft' || e.key === 'PageUp') && curIdx > 0) {
+        e.preventDefault();
+        scrollToSection(SECTION_IDS[curIdx - 1]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [presenterMode, activeSection, isIntroPlaying, scrollToSection]);
+
   const handleReplayLanding = () => {
     if (isScenarioStage) {
       useScenarioStore.getState().exitScenario();
@@ -145,6 +177,12 @@ export default function HomePage() {
 
   return (
     <div className="relative min-h-screen bg-forest-950 text-text-primary">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-hud focus:bg-forest-900 focus:text-white focus:border focus:border-fire-500"
+      >
+        Əsas məzmuna keç
+      </a>
       {/* ── Fixed Top Navigation (Fades gently in after opening cinematic) ── */}
       <div
         className={
@@ -157,8 +195,19 @@ export default function HomePage() {
           currentSection={isScenarioStage ? 'scenario' : activeSection}
           onSectionChange={handleNavigateSection}
           onReplayLanding={handleReplayLanding}
+          presenterMode={presenterMode}
+          onTogglePresenter={() => setPresenterMode((v) => !v)}
         />
       </div>
+
+      {presenterMode && !isIntroPlaying && !isScenarioStage && (
+        <PresenterBar
+          currentSection={activeSection}
+          onNavigate={handleNavigateSection}
+          onReplayIntro={handleReplayLanding}
+          onExit={() => setPresenterMode(false)}
+        />
+      )}
 
       {/* ── Shared R3F 3D Forest & Fire Stage (Desktop + Adaptive Low-Preset Mobile) ── */}
       <div
@@ -185,6 +234,7 @@ export default function HomePage() {
 
       {/* ── Foreground Experience Flow (Canonical 10 MVP Sections) ── */}
       <main
+        id="main-content"
         style={isScenarioStage ? { display: 'none' } : undefined}
         className="relative z-10 pointer-events-none"
         aria-hidden={isScenarioStage || isIntroPlaying}

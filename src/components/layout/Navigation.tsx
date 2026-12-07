@@ -27,6 +27,8 @@ export interface NavigationProps {
   currentSection?: SectionId;
   onSectionChange?: (id: SectionId) => void;
   onReplayLanding?: () => void;
+  presenterMode?: boolean;
+  onTogglePresenter?: () => void;
 }
 
 // ─── Component ─────────────────────────────────────────────────
@@ -34,6 +36,8 @@ export const Navigation: React.FC<NavigationProps> = ({
   currentSection = 'landing',
   onSectionChange,
   onReplayLanding,
+  presenterMode = false,
+  onTogglePresenter,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -124,6 +128,22 @@ export const Navigation: React.FC<NavigationProps> = ({
         <span className="text-[11px] font-mono text-text-muted tabular-nums border-l border-forest-700/60 pl-3">
           {String(currentIdx + 1).padStart(2, '0')} / {MVP_SECTIONS.length}
         </span>
+        {onTogglePresenter && (
+          <button
+            type="button"
+            onClick={onTogglePresenter}
+            data-testid="presenter-toggle-btn"
+            title="Təqdimatçı Rejimi (P)"
+            className={[
+              'px-2.5 py-1 rounded-hud border text-[11px] font-mono transition-colors',
+              presenterMode
+                ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                : 'border-forest-700/60 text-text-secondary hover:text-text-primary hover:border-forest-500',
+            ].join(' ')}
+          >
+            Təqdimatçı
+          </button>
+        )}
         {onReplayLanding && currentSection !== 'landing' && (
           <button
             type="button"
@@ -199,6 +219,21 @@ export const Navigation: React.FC<NavigationProps> = ({
               </button>
             );
           })}
+          {onTogglePresenter && (
+            <button
+              type="button"
+              onClick={() => {
+                onTogglePresenter();
+                setMenuOpen(false);
+              }}
+              className="w-full flex items-center justify-between px-5 py-3.5 text-left text-body border-t border-forest-700/70 bg-forest-900/40 text-amber-300"
+            >
+              <span>Təqdimatçı Rejimi</span>
+              <span className="text-[11px] font-mono">
+                {presenterMode ? 'Aktiv' : 'Aç'}
+              </span>
+            </button>
+          )}
         </nav>
       )}
     </header>

@@ -32,7 +32,8 @@ export type HumanPoseMode =
   | 'carry_walk'
   | 'walk'
   | 'firefighter_advance'
-  | 'firefighter_hose';
+  | 'firefighter_hose'
+  | 'inspect';
 
 interface BoneBindData {
   bone: Object3D;
@@ -63,18 +64,19 @@ const ROLE_CONFIG: Record<
     url: '/models/father.glb',
     height: 1.8,
     tintOverrides: {
-      // Natural outdoor olive shirt, dark denim jeans
-      White: '#4c6147',
-      LightBlue: '#2c3d4f',
-      Purple: '#2c3d4f',
+      // Olive field jacket & tan outdoor trousers matching reference sheet
+      White: '#4d5d42',
+      LightBlue: '#8c785c',
+      Purple: '#8c785c',
     },
   },
   mother: {
     url: '/models/mother.glb',
     height: 1.66,
     tintOverrides: {
-      White: '#e6dfd3',
-      Orange: '#8e4c2e',
+      // Beige jacket & blue denim jeans matching reference sheet
+      White: '#cbb99f',
+      Orange: '#335174',
       Brown: '#4b362a',
     },
   },
@@ -82,29 +84,32 @@ const ROLE_CONFIG: Record<
     url: '/models/son.glb',
     height: 1.38,
     tintOverrides: {
-      Purple: '#2f597d',
-      LightBlue: '#4f5d73',
+      // Blue jacket & dark trousers matching reference sheet
+      Purple: '#34577c',
+      LightBlue: '#3b4454',
     },
   },
   daughter: {
     url: '/models/daughter.glb',
     height: 1.24,
     tintOverrides: {
-      Green: '#994636',
-      Gold: '#eab308',
+      // Soft pink jacket & denim jeans matching reference sheet
+      Green: '#b56576',
+      Gold: '#385578',
     },
   },
   firefighter: {
     url: '/models/firefighter.glb',
     height: 1.82,
     tintOverrides: {
-      Worker_Yellow: '#eab308',
-      Worker_Vest: '#bef264',
-      LightBrown: '#1e2631',
-      Brown: '#1a212b',
-      Brown2: '#1e2631',
-      Grey: '#1b222c',
-      Black: '#12151a',
+      // Euro firefighter: yellow helmet + charcoal-olive bunker gear w/ neon-lime reflective bands
+      Worker_Yellow: '#e6c322',
+      Worker_Vest: '#d9e026',
+      LightBrown: '#33362d',
+      Brown: '#262922',
+      Brown2: '#33362d',
+      Grey: '#232620',
+      Black: '#161816',
     },
   },
 };
@@ -503,6 +508,25 @@ export function animateHumanRig(
     applyBoneWorldDelta(b.LowerArmR, -0.62, 0, 0);
     applyBoneWorldDelta(b.UpperArmL, -0.96, -0.26, -ARM_DROP - 0.02);
     applyBoneWorldDelta(b.LowerArmL, -0.78, 0, 0);
+    return;
+  }
+
+  if (pose === 'inspect') {
+    const breath = Math.sin(phaseSec * 1.4);
+    const lookYaw = Math.sin(phaseSec * 0.65) * 0.34;
+    const lookPitch = -0.06 + Math.sin(phaseSec * 0.42) * 0.08;
+    applyBoneWorldDelta(b.Abdomen, 0.04 + breath * 0.015, lookYaw * 0.18, 0);
+    applyBoneWorldDelta(b.Chest, 0.04, lookYaw * 0.28, 0);
+    applyBoneWorldDelta(b.Neck, lookPitch, lookYaw * 0.55, 0);
+    // Relaxed aftermath survey: left arm lowered, right arm holding lowered nozzle/radio
+    applyBoneWorldDelta(b.UpperArmL, -0.1, -0.08, -ARM_DROP + 0.04);
+    applyBoneWorldDelta(b.LowerArmL, -0.28, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.24, 0.1, ARM_DROP - 0.04);
+    applyBoneWorldDelta(b.LowerArmR, -0.42, 0, 0);
+    applyBoneWorldDelta(b.UpperLegL, -0.04, 0.03, 0.03);
+    applyBoneWorldDelta(b.LowerLegL, 0.08, 0, 0);
+    applyBoneWorldDelta(b.UpperLegR, 0.04, -0.03, -0.03);
+    applyBoneWorldDelta(b.LowerLegR, 0.05, 0, 0);
     return;
   }
 

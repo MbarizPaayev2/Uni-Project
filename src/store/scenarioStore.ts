@@ -5,7 +5,8 @@
 // ============================================================
 
 import { create } from 'zustand';
-import { GRID_SIZE, gridToWorldCenter } from '@/lib/worldGrid';
+import { GRID_SIZE, gridToWorldCenter, worldToGrid } from '@/lib/worldGrid';
+import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
@@ -97,6 +98,8 @@ interface ScenarioStoreState {
     colB: number,
     rowB: number
   ) => boolean;
+  autoCarveContainmentCorridor: () => boolean;
+  autoWaterFrontline: () => boolean;
 
   // Authoritative step evaluator (called cleanly as worker progresses)
   syncFromSimulationTick: () => void;
@@ -240,6 +243,8 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
       origins: scenario.origins,
       autoStart: true,
     });
+    // Start scenarios at a comfortable 0.5x tactical pace so players have time to plan & react
+    simStore.setTickRate(1100);
     simStore.requestCameraFocus(
       scenario.cameraView.position,
       scenario.cameraView.target
@@ -431,6 +436,44 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
       lastToolFeedbackAz: `Su atışı: (${col}, ${row}) sektoru soyuduldu (−${cost} su)`,
     });
     return true;
+  },
+
+  autoCarveContainmentCorridor: () => {
+    const state = get();
+    const scenario = state.activeScenario;
+    if (!scenario) return false;
+    const zone = scenario.zones.find((z) => z.type === 'CONTAINMENT');
+    if (!zone) return false;
+    const start = zone.corridorStart ?? { col: Math.max(4, zone.centerCol - 4), row: zone.centerRow };
+    const end = zone.corridorEnd ?? { col: Math.min(95, zone.centerCol + 4), row: zone.centerRow };
+    set({ activeTool: 'FIREBREAK', firebreakHasAnchor: false });
+    fireRuntimeState.firebreakAnchor = null;
+    return get().commitFirebreakSegment(start.col, start.row, end.col, end.row);
+  },
+
+  autoWaterFrontline: () => {
+    const state = get();
+    const scenario = state.activeScenario;
+    if (!scenario) return false;
+    const cluster = fireRuntimeState.clusters[0];
+    let col = scenario.origins[0]?.col ?? 50;
+    let row = scenario.origins[0]?.row ?? 50;
+    let wx: number;
+    let wz: number;
+    if (cluster) {
+      const g = worldToGrid(cluster.worldX, cluster.worldZ);
+      col = g.col;
+      row = g.row;
+      wx = cluster.worldX;
+      wz = cluster.worldZ;
+    } else {
+      const w = gridToWorldCenter(col, row);
+      wx = w.x;
+      wz = w.z;
+    }
+    const wy = sampleTerrainHeight(wx, wz);
+    set({ activeTool: 'WATER' });
+    return get().deployWaterAtCell(col, row, wx, wy, wz);
   },
 
   commitFirebreakSegment: (colA, rowA, colB, rowB) => {

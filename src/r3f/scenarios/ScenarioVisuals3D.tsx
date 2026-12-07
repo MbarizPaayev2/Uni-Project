@@ -4,18 +4,20 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Html, Line } from '@react-three/drei';
 import {
+  BoxGeometry,
   DoubleSide,
   Group,
   InstancedMesh,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
+  MeshStandardMaterial,
   PlaneGeometry,
   Quaternion,
   RingGeometry,
   Vector3,
 } from 'three';
-import { CELL_SIZE_METERS, gridToWorldCenter } from '@/lib/worldGrid';
+import { CELL_SIZE_METERS, GRID_SIZE, gridToWorldCenter } from '@/lib/worldGrid';
 import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import { getSmokeSpriteTexture } from '@/r3f/fire/fireTextures';
 import { computeFirebreakLineCells } from '@/scenarios/engine';
@@ -92,15 +94,20 @@ interface ZoneOverlayItemProps {
 }
 
 const ZoneOverlayItem: React.FC<ZoneOverlayItemProps> = ({ zone, telemetry }) => {
-  const { points, labelPos, beaconBaseY } = useMemo(() => {
+  const { points, warningPoints, labelPos, beaconBaseY } = useMemo(() => {
     const perimeter =
       zone.shape === 'corridor'
         ? sampleCorridorOutlinePoints(zone)
         : sampleCirclePerimeterPoints(zone.centerCol, zone.centerRow, zone.radiusCells);
+    const warn =
+      zone.type === 'PROTECTED' || zone.type === 'CRITICAL'
+        ? sampleCirclePerimeterPoints(zone.centerCol, zone.centerRow, zone.radiusCells + 2.4)
+        : null;
     const center = gridToWorldCenter(zone.centerCol, zone.centerRow);
     const cy = sampleTerrainHeight(center.x, center.z);
     return {
       points: perimeter,
+      warningPoints: warn,
       labelPos: [center.x, cy + 19, center.z] as [number, number, number],
       beaconBaseY: cy,
     };
@@ -137,6 +144,19 @@ const ZoneOverlayItem: React.FC<ZoneOverlayItemProps> = ({ zone, telemetry }) =>
         transparent
         opacity={0.92}
       />
+
+      {warningPoints && (
+        <Line
+          points={warningPoints}
+          color="#ef4444"
+          lineWidth={telemetry?.breached || (telemetry?.integrityPct ?? 100) < 98 ? 3.2 : 1.6}
+          dashed
+          dashSize={6}
+          gapSize={4}
+          transparent
+          opacity={telemetry?.breached || (telemetry?.integrityPct ?? 100) < 98 ? 0.95 : 0.45}
+        />
+      )}
 
       {/* Thin vertical telemetry marker post on Protected / Critical / Safe / Containment */}
       {(zone.type === 'PROTECTED' ||
@@ -179,6 +199,7 @@ export const ScenarioVisuals3D: React.FC = () => {
   const zoneTelemetry = useScenarioStore((s) => s.zoneTelemetry);
   const activeTool = useScenarioStore((s) => s.activeTool);
   const firebreakHasAnchor = useScenarioStore((s) => s.firebreakHasAnchor);
+  const effectSeq = useSimulationStore((s) => s.lastEffectSummary.seq);
   const windDirection = useSimulationStore((s) => s.params.windDirection);
   const { camera } = useThree();
 
@@ -187,6 +208,7 @@ export const ScenarioVisuals3D: React.FC = () => {
   const cursorInnerRef = useRef<Mesh | null>(null);
   const anchorMarkerRef = useRef<Mesh | null>(null);
   const waterMistRef = useRef<InstancedMesh | null>(null);
+  const firebreakTrenchRef = useRef<InstancedMesh | null>(null);
   const [previewPts, setPreviewPts] = React.useState<Array<[number, number, number]>>([]);
 
   const isScenarioVisible = phase !== 'IDLE' && Boolean(activeScenario);
@@ -195,6 +217,19 @@ export const ScenarioVisuals3D: React.FC = () => {
 
   const smokeTexture = useMemo(() => getSmokeSpriteTexture(), []);
   const mistBillboardGeo = useMemo(() => new PlaneGeometry(1, 1), []);
+  const trenchGeo = useMemo(
+    () => new BoxGeometry(CELL_SIZE_METERS * 0.92, 0.85, CELL_SIZE_METERS * 0.92),
+    []
+  );
+  const trenchMat = useMemo(
+    () =>
+      new MeshStandardMaterial({
+        color: '#6e5032',
+        roughness: 0.95,
+        metalness: 0.02,
+      }),
+    []
+  );
   const mistMat = useMemo(
     () =>
       new MeshBasicMaterial({
@@ -329,6 +364,38 @@ export const ScenarioVisuals3D: React.FC = () => {
     }
   });
 
+  useEffect(() => {
+    const inst = firebreakTrenchRef.current;
+    if (!inst || !isScenarioVisible) return;
+    let count = 0;
+    const mat = new Matrix4();
+    const pos = new Vector3();
+    const quat = new Quaternion();
+    const scl = new Vector3(1, 1, 1);
+
+    for (let row = 0; row < GRID_SIZE && count < 1200; row++) {
+      for (let col = 0; col < GRID_SIZE && count < 1200; col++) {
+        const idx = row * GRID_SIZE + col;
+        if (fireRuntimeState.cellFirebreak[idx] !== 1) continue;
+        const w = gridToWorldCenter(col, row);
+        const wy = sampleTerrainHeight(w.x, w.z);
+        pos.set(w.x, wy + 0.35, w.z);
+        mat.compose(pos, quat, scl);
+        inst.setMatrixAt(count++, mat);
+      }
+    }
+    inst.count = count;
+    inst.visible = count > 0;
+    if (count > 0) inst.instanceMatrix.needsUpdate = true;
+  }, [isScenarioVisible, effectSeq, phase]);
+
+  useEffect(() => {
+    return () => {
+      trenchGeo.dispose();
+      trenchMat.dispose();
+    };
+  }, [trenchGeo, trenchMat]);
+
   if (!isScenarioVisible || !activeScenario) return null;
 
   const cursorColor = activeTool === 'WATER' ? '#38bdf8' : '#f59e0b';
@@ -398,6 +465,15 @@ export const ScenarioVisuals3D: React.FC = () => {
         args={[mistBillboardGeo, mistMat, 96]}
         visible={false}
         frustumCulled={false}
+      />
+
+      {/* Raised 3D excavated earth firebreak trenches along carved defense lines */}
+      <instancedMesh
+        ref={firebreakTrenchRef}
+        args={[trenchGeo, trenchMat, 1200]}
+        visible={false}
+        frustumCulled={false}
+        receiveShadow
       />
     </group>
   );

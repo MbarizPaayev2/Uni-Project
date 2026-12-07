@@ -1,40 +1,106 @@
 // ============================================================
-// Deterministic 45-Second 8-Scene Cinematic Timeline & Camera Spline
-// Encodes:
-//   - Scenes 01–02: Serene dense woodland & family picnic + BBQ grill
-//   - Scene 03: Authentic food/plates/bottles/blanket cleanup -> car departure
-//               while leaving campfire embers burning unattended
-//   - Scene 04: Lonely smoldering campfire -> wind ember -> synchronized dry grass ignition
-//   - Scenes 05–08: Wildfire spread -> Helicopter deluge -> Fire Engine crews -> Recovery
+// MASTER CINEMATIC TIMELINE — THE LAST EMBER (200.0s / 3m20s)
+// Deterministic 8-Act environmental disaster film:
+//   Act 1 (0–24s):   The Calm Before the Fire (Forest, Pond & Clearing)
+//   Act 2 (24–60s):  A Perfect Day (SUV Arrives, Doors Open, Unload, BBQ)
+//   Act 3 (60–92s):  The Forgotten Fire (Cleanup, SUV Leaves, Coals Reveal)
+//   Act 4 (92–114s): The First Spark (Wind Gust, Ember Arc, Smoke -> Flames)
+//   Act 5 (114–144s):The Forest Is Burning (Real Sim Wildfire Escalation)
+//   Act 6 (144–176s):Emergency Response (Fire Engine, Crews, Heli Water Drop)
+//   Act 7 (176–190s):The Aftermath (Mop-Up Inspection & Charred Contrast)
+//   Act 8 (190–200s):Final Message (Fade to Black + Handover)
 // ============================================================
 
 import { Vector3 } from 'three';
-import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
 } from '@/r3f/camera/cameraConstants';
+import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+
+export interface CameraKeyframe {
+  time: number;
+  pos: [number, number, number];
+  target: [number, number, number];
+}
+
+export interface CinematicStoryState {
+  sceneNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  titleOpacity: number;
+  // Act 2 & 3 SUV arrival, doors & camp setup
+  suvVisible: boolean;
+  carArrivalT: number;
+  carDepartureT: number;
+  suvDoorsOpenT: number;
+  suvTailgateOpenT: number;
+  setupStageT: number;
+  bbqActiveT: number;
+  // Act 2 & 3 Family visibility, cleanup & blanket folding
+  familyVisible: boolean;
+  familyAlpha: number;
+  cleanupStageT: number;
+  blanketFoldT: number;
+  familyDepartureT: number;
+  // Act 3/4 Wind, forgotten coals & ember touchdown
+  windIntensity: number;
+  campfireLevel: number;
+  emberFlightT: number;
+  emberLanded: boolean;
+  grassSmolderT: number;
+  grassIgnitionActive: boolean;
+  grassFireIntensity: number;
+  // Act 5–7 Simulation & emergency response
+  wildfireActive: boolean;
+  wildfireScale: number;
+  wildfireChar: number;
+  heliActive: boolean;
+  heliFlightT: number;
+  waterDropT: number;
+  suppressionSteam: number;
+  truckArrivalT: number;
+  truckDoorsOpenT: number;
+  crewAdvanceT: number;
+  crewInspectT: number;
+  groundCrewsActive: boolean;
+  hoseStreamLevel: number;
+  // Act 1/8 Atmosphere & Fade to Black
+  godRaysOpacity: number;
+  sunWarmth: number;
+  fadeToBlackT: number;
+  messageLine1Opacity: number;
+  messageLine2Opacity: number;
+  handoverFadeOut: number;
+}
 
 export const PICNIC_CENTER_X = 4.0;
-export const PICNIC_CENTER_Z = 98.0;
+export const PICNIC_CENTER_Z = 96.5;
+
+export const SUV_PARKED_POS: [number, number, number] = [
+  -8.8,
+  sampleTerrainHeight(-8.8, 103.5),
+  103.5,
+];
+
+export const POND_CENTER_POS: [number, number, number] = [
+  15.5,
+  sampleTerrainHeight(15.5, 102.0),
+  102.0,
+];
 
 export const CAMPFIRE_POS: [number, number, number] = [
   5.8,
-  sampleTerrainHeight(5.8, 96.4),
-  96.4,
-];
-
-export const SUV_PARKED_POS: [number, number, number] = [
-  -13.2,
-  sampleTerrainHeight(-13.2, 106.5),
-  106.5,
+  sampleTerrainHeight(5.8, 96.2),
+  96.2,
 ];
 
 export const EMBER_LANDING_POS: [number, number, number] = [
-  8.6,
-  sampleTerrainHeight(8.6, 88.5),
-  88.5,
+  8.4,
+  sampleTerrainHeight(8.4, 89.2),
+  89.2,
 ];
+
+export const WILDFIRE_CENTER_X = 14.0;
+export const WILDFIRE_CENTER_Z = 72.0;
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -45,65 +111,55 @@ function mixNum(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-export interface CameraKeyframe {
-  time: number;
-  pos: [number, number, number];
-  target: [number, number, number];
-}
-
 function posRel(x: number, yAboveGround: number, z: number): [number, number, number] {
   return [x, sampleTerrainHeight(x, z) + yAboveGround, z];
 }
 
 export const CINEMATIC_CAMERA_KEYFRAMES: CameraKeyframe[] = [
-  // Scene 01 (0–5.2s): High drone above continuous canopies diving into sunlit clearing
-  { time: 0.0, pos: posRel(-34, 58, 198), target: posRel(4, 10, 96) },
-  { time: 3.0, pos: posRel(-16, 38, 145), target: posRel(4, 4.0, 98) },
-  { time: 5.2, pos: posRel(9.4, 4.2, 106.8), target: posRel(3.8, 1.3, 97.6) },
+  // ACT 1 (0–24s): Aerial pine canopies -> shimmering forest pond -> descending to sunlit glade
+  { time: 0.0, pos: posRel(-42, 62, 205), target: posRel(6, 12, 92) },
+  { time: 10.0, pos: posRel(26, 28, 146), target: posRel(12, 3.0, 102) },
+  { time: 14.0, pos: posRel(10.5, 8.2, 113.5), target: posRel(15.2, 0.5, 102.0) },
+  { time: 18.0, pos: posRel(8.5, 4.8, 107.0), target: posRel(14.5, 0.6, 101.5) },
+  { time: 24.0, pos: posRel(-2, 5.2, 118), target: posRel(-12, 1.5, 112) },
 
-  // Scene 02 (5.2–11.2s): Family picnic close-up framing table, chairs, BBQ grill & campfire
-  { time: 8.2, pos: posRel(11.4, 2.7, 103.0), target: posRel(4.2, 1.15, 97.4) },
-  { time: 11.2, pos: posRel(9.2, 2.4, 101.8), target: posRel(3.2, 1.05, 98.2) },
+  // ACT 2 (24–60s): SUV arrives on lane -> doors open -> unload gear -> BBQ & happy picnic
+  { time: 33.0, pos: posRel(2.5, 3.5, 110), target: posRel(-8.8, 1.35, 103.5) },
+  { time: 43.0, pos: posRel(1.2, 2.8, 106.5), target: posRel(-5.2, 1.2, 101.2) },
+  { time: 52.0, pos: posRel(11.6, 2.6, 102.8), target: posRel(4.0, 1.15, 97.4) },
+  { time: 60.0, pos: posRel(9.4, 2.4, 101.6), target: posRel(3.2, 1.05, 98.0) },
 
-  // Scene 03 (11.2–19.2s): Family cleans table/mat & carries packs -> loads SUV -> car drives off -> lonely campfire
-  { time: 13.8, pos: posRel(8.8, 2.9, 104.2), target: posRel(3.1, 1.0, 98.0) },
-  { time: 16.0, pos: posRel(0.8, 3.4, 106.5), target: posRel(-11.8, 1.25, 106.0) },
-  { time: 17.6, pos: posRel(-8.2, 3.8, 104.0), target: posRel(-19.0, 1.2, 130.0) },
-  { time: 19.2, pos: posRel(7.2, 3.0, 106.0), target: posRel(5.8, 0.6, 96.4) },
+  // ACT 3 (60–92s): Full cleanup -> SUV tailgate/doors close -> follow car departing -> return to embers
+  { time: 68.0, pos: posRel(8.8, 2.9, 104.2), target: posRel(2.6, 1.0, 98.2) },
+  { time: 75.0, pos: posRel(0.8, 3.3, 106.5), target: posRel(-8.8, 1.35, 103.5) },
+  { time: 83.5, pos: posRel(-11.0, 4.2, 110.0), target: posRel(-22.0, 1.3, 142.0) },
+  { time: 92.0, pos: posRel(7.6, 2.5, 101.5), target: posRel(5.8, 0.75, 96.2) },
 
-  // Scene 04 (19.2–25.0s): Slow push onto forgotten campfire -> wind gust -> ember lands & ignites dry grass!
-  { time: 21.2, pos: posRel(7.8, 1.65, 99.2), target: posRel(5.8, 0.55, 96.2) },
-  { time: 22.8, pos: posRel(12.8, 2.5, 97.5), target: posRel(8.4, 0.75, 89.2) },
-  { time: 25.0, pos: posRel(15.2, 4.5, 95.8), target: posRel(10.0, 2.2, 84.0) },
+  // ACT 4 (92–114s): Push onto glowing BBQ/embers -> wind ember arcs to dry grass -> smoke -> flames
+  { time: 96.0, pos: posRel(7.4, 1.55, 98.6), target: posRel(5.8, 0.78, 96.2) },
+  { time: 100.0, pos: posRel(12.2, 2.3, 96.2), target: posRel(8.4, 0.65, 89.2) },
+  { time: 107.0, pos: posRel(12.6, 2.1, 95.4), target: posRel(8.4, 0.65, 89.2) },
+  { time: 114.0, pos: posRel(15.2, 4.2, 95.5), target: posRel(10.5, 1.8, 84.0) },
 
-  // Scene 05 (25.0–31.0s): Escalating crane rise cleanly above treetops overlooking roaring crown fire
-  { time: 28.0, pos: posRel(22.0, 39.0, 108.0), target: posRel(12.5, 9.0, 76.0) },
-  { time: 31.0, pos: posRel(32.0, 50.0, 119.0), target: posRel(13.5, 13.0, 74.0) },
+  // ACT 5 (114–144s): Escaping wildfire uphill -> dramatic smoke column -> wide mountain firefront aerial
+  { time: 123.0, pos: posRel(19.5, 9.5, 98.0), target: posRel(12.5, 4.0, 78.0) },
+  { time: 133.5, pos: posRel(28.0, 38.0, 114.0), target: posRel(14.5, 10.0, 72.0) },
+  { time: 144.0, pos: posRel(-16.0, 40.0, 128.0), target: posRel(12.0, 8.0, 74.0) },
 
-  // Scene 06 (31.0–36.8s): Aerial rescue framing above tree canopy — Helicopter hovering & dropping deluge
-  { time: 33.8, pos: posRel(18.0, 46.0, 104.0), target: posRel(13.5, 29.0, 74.0) },
-  { time: 36.8, pos: posRel(16.0, 42.0, 108.0), target: posRel(11.5, 22.0, 74.0) },
+  // ACT 6 (144–176s): Fire Engine convoy arrival -> cab doors open -> Helicopter drop -> Ground hoses
+  { time: 152.5, pos: posRel(-3.5, 3.2, 114.0), target: posRel(-11.2, 1.5, 103.5) },
+  { time: 160.0, pos: posRel(-2.2, 3.6, 106.5), target: posRel(-8.8, 1.4, 98.5) },
+  { time: 166.0, pos: posRel(20.0, 44.0, 106.0), target: posRel(12.5, 22.0, 74.0) },
+  { time: 175.5, pos: posRel(-16.5, 4.8, 124.0), target: posRel(-2.5, 2.5, 88.0) },
 
-  // Scene 07 (36.8–41.8s): Track view down open dirt lane as fire engines & hose crews fight flames
-  { time: 39.2, pos: posRel(-18.2, 4.6, 127.5), target: posRel(-7.0, 2.5, 96.0) },
-  { time: 41.8, pos: posRel(-19.0, 15.5, 132.5), target: posRel(-2.0, 5.5, 86.0) },
+  // ACT 7 (176–190s): Firefighters inspect burnt ground -> slow aerial contrast reveal (charred vs green)
+  { time: 181.5, pos: posRel(4.5, 3.4, 94.0), target: posRel(10.0, 1.4, 78.0) },
+  { time: 190.0, pos: posRel(-22.0, 46.0, 146.0), target: posRel(8.0, 12.0, 56.0) },
 
-  // Scene 08 (41.8–45.0s): Climb smoothly directly into platform DEFAULT_CAMERA_POSITION
+  // ACT 8 (190–200s): Slow serene pull to platform hero angle beneath fade to black & final message
+  { time: 196.0, pos: posRel(-16.0, 47.0, 138.0), target: posRel(5.0, 13.5, 46.0) },
   {
-    time: 43.4,
-    pos: [
-      mixNum(-19.0, DEFAULT_CAMERA_POSITION[0], 0.62),
-      mixNum(sampleTerrainHeight(-19, 132.5) + 18, DEFAULT_CAMERA_POSITION[1], 0.62),
-      mixNum(132.5, DEFAULT_CAMERA_POSITION[2], 0.62),
-    ],
-    target: [
-      mixNum(4, DEFAULT_CAMERA_TARGET[0], 0.62),
-      mixNum(14, DEFAULT_CAMERA_TARGET[1], 0.62),
-      mixNum(42, DEFAULT_CAMERA_TARGET[2], 0.62),
-    ],
-  },
-  {
-    time: 45.0,
+    time: 200.0,
     pos: [...DEFAULT_CAMERA_POSITION],
     target: [...DEFAULT_CAMERA_TARGET],
   },
@@ -118,155 +174,196 @@ export function evaluateCinematicCamera(tSec: number): {
   pos: [number, number, number];
   target: [number, number, number];
 } {
-  const t = Math.max(0, Math.min(45.0, tSec));
+  const t = Math.max(0, Math.min(200.0, tSec));
   const frames = CINEMATIC_CAMERA_KEYFRAMES;
 
   let i = 0;
   while (i < frames.length - 2 && t >= frames[i + 1].time) {
     i++;
   }
-  const f0 = frames[i];
-  const f1 = frames[Math.min(frames.length - 1, i + 1)];
-  const span = Math.max(0.001, f1.time - f0.time);
-  const alpha = Math.max(0, Math.min(1, (t - f0.time) / span));
-  const eased = alpha * alpha * (3 - 2 * alpha);
 
-  scratchPosA.set(...f0.pos);
-  scratchPosB.set(...f1.pos);
-  scratchTgtA.set(...f0.target);
-  scratchTgtB.set(...f1.target);
+  const f0 = frames[Math.max(0, i - 1)];
+  const f1 = frames[i];
+  const f2 = frames[Math.min(frames.length - 1, i + 1)];
+  const f3 = frames[Math.min(frames.length - 1, i + 2)];
 
-  scratchPosA.lerp(scratchPosB, eased);
-  scratchTgtA.lerp(scratchTgtB, eased);
+  const span = Math.max(0.001, f2.time - f1.time);
+  const rawU = Math.max(0, Math.min(1, (t - f1.time) / span));
+  const u = rawU * rawU * (3 - 2 * rawU);
 
-  const ground = sampleTerrainHeight(scratchPosA.x, scratchPosA.z);
-  if (scratchPosA.y < ground + 1.2) {
-    scratchPosA.y = ground + 1.2;
-  }
+  const catmull = (v0: number, v1: number, v2: number, v3: number, s: number) => {
+    const s2 = s * s;
+    const s3 = s2 * s;
+    return (
+      0.5 *
+      (2 * v1 +
+        (-v0 + v2) * s +
+        (2 * v0 - 5 * v1 + 4 * v2 - v3) * s2 +
+        (-v0 + 3 * v1 - 3 * v2 + v3) * s3)
+    );
+  };
+
+  scratchPosA.set(f1.pos[0], f1.pos[1], f1.pos[2]);
+  scratchPosB.set(f2.pos[0], f2.pos[1], f2.pos[2]);
+  scratchTgtA.set(f1.target[0], f1.target[1], f1.target[2]);
+  scratchTgtB.set(f2.target[0], f2.target[1], f2.target[2]);
+
+  const cx = mixNum(
+    scratchPosA.lerp(scratchPosB, u).x,
+    catmull(f0.pos[0], f1.pos[0], f2.pos[0], f3.pos[0], u),
+    0.58
+  );
+  const cy = mixNum(
+    f1.pos[1] + (f2.pos[1] - f1.pos[1]) * u,
+    catmull(f0.pos[1], f1.pos[1], f2.pos[1], f3.pos[1], u),
+    0.58
+  );
+  const cz = mixNum(
+    f1.pos[2] + (f2.pos[2] - f1.pos[2]) * u,
+    catmull(f0.pos[2], f1.pos[2], f2.pos[2], f3.pos[2], u),
+    0.58
+  );
+
+  const floorY = sampleTerrainHeight(cx, cz);
+  const safeY = Math.max(floorY + 1.35, cy);
+
+  const tx = catmull(f0.target[0], f1.target[0], f2.target[0], f3.target[0], u);
+  const ty = catmull(f0.target[1], f1.target[1], f2.target[1], f3.target[1], u);
+  const tz = catmull(f0.target[2], f1.target[2], f2.target[2], f3.target[2], u);
 
   return {
-    pos: [scratchPosA.x, scratchPosA.y, scratchPosA.z],
-    target: [scratchTgtA.x, scratchTgtA.y, scratchTgtA.z],
+    pos: [cx, safeY, cz],
+    target: [tx, ty, tz],
   };
 }
 
-export interface CinematicStoryState {
-  sceneNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
-  familyAlpha: number;
-  cleanupStageT: number;      // 0..1 active food/plates/gear collection (11.2..14.8s)
-  blanketFoldT: number;       // 0..1 picnic blanket rolled up into basket (13.8..15.0s)
-  familyDepartureT: number;   // 0..1 walking packed gear into SUV (14.5..16.8s)
-  carDepartureT: number;      // 0..1 SUV driving out along dirt forest track (16.8..19.8s)
-  campfireLevel: number;      // glowing unattended ember & leftover flames -> cools slowly after rain
-  windIntensity: number;      // gentle -> gusting -> calming
-  emberFlightT: number;       // 0..1 flying ember arc (21.4..23.0s)
-  emberLanded: boolean;       // true once t >= 23.0s
-  grassIgnitionActive: boolean;
-  grassFireIntensity: number; // 0..1 dry grass flare -> transition into wildfire
-  wildfireScale: number;      // 0..1 growing wildfire -> reduced cleanly by water & crews
-  wildfireChar: number;       // 0..1 blackened ground & grass scorch radius
-  heliActive: boolean;
-  heliFlightT: number;        // 0..1 helicopter arc (31.0..45.0s)
-  waterDropT: number;         // 0..1 active deluge curtain (33.4..36.2s)
-  suppressionSteam: number;   // 0..1 steam plume burst
-  truckArrivalT: number;      // 0..1 fire engines driving up road lane (36.8..38.8s)
-  crewAdvanceT: number;       // 0..1 firefighters jogging from Engine 1 -> bracing (37.8..39.4s)
-  groundCrewsActive: boolean;
-  hoseStreamLevel: number;    // 0..1 pressurized water jets (39.3..42.4s)
-  godRaysOpacity: number;
-  sunWarmth: number;
-  messageLine1Opacity: number;
-  messageLine2Opacity: number;
-  handoverFadeOut: number;
-}
+export function evaluateCinematicStory(tSec: number): CinematicStoryState {
+  const t = Math.max(0, Math.min(200.0, tSec));
 
-export function evaluateCinematicStory(t: number): CinematicStoryState {
-  const sceneNumber: CinematicStoryState['sceneNumber'] =
-    t < 5.2 ? 1
-    : t < 11.2 ? 2
-    : t < 19.2 ? 3
-    : t < 25.0 ? 4
-    : t < 31.0 ? 5
-    : t < 36.8 ? 6
-    : t < 41.8 ? 7
-    : 8;
+  let sceneNumber: CinematicStoryState['sceneNumber'] = 1;
+  if (t >= 190.0) sceneNumber = 8;
+  else if (t >= 176.0) sceneNumber = 7;
+  else if (t >= 144.0) sceneNumber = 6;
+  else if (t >= 114.0) sceneNumber = 5;
+  else if (t >= 92.0) sceneNumber = 4;
+  else if (t >= 60.0) sceneNumber = 3;
+  else if (t >= 24.0) sceneNumber = 2;
 
-  const cleanupStageT = smoothstep(11.2, 14.8, t);
-  const blanketFoldT = smoothstep(13.8, 15.0, t);
-  const familyDepartureT = smoothstep(14.5, 16.8, t);
-  const familyAlpha = 1 - smoothstep(16.6, 17.0, t);
-  const carDepartureT = smoothstep(16.8, 20.0, t);
+  const titleOpacity = smoothstep(2.5, 4.5, t) * (1 - smoothstep(9.0, 11.5, t));
+
+  // Act 2–3: SUV Arrival -> Park -> Doors & Tailgate Open -> Unload -> Picnic -> Cleanup -> Leave
+  const suvVisible = t >= 23.5 && t <= 86.5;
+  const carArrivalT = smoothstep(24.0, 33.2, t);
+  const carDepartureT = smoothstep(76.0, 86.0, t);
+
+  const openArrive = smoothstep(33.4, 35.4, t) * (1 - smoothstep(43.5, 45.8, t));
+  const openPack = smoothstep(64.5, 66.8, t) * (1 - smoothstep(74.8, 76.0, t));
+  const suvDoorsOpenT = Math.max(openArrive, openPack);
+  const suvTailgateOpenT = Math.max(
+    smoothstep(33.4, 35.5, t) * (1 - smoothstep(43.2, 45.4, t)),
+    smoothstep(65.0, 67.2, t) * (1 - smoothstep(74.6, 75.8, t))
+  );
+
+  const setupStageT = smoothstep(35.0, 45.0, t);
+  const bbqActiveT = smoothstep(44.5, 48.0, t) * (1 - smoothstep(66.0, 68.0, t));
+
+  const familyVisible = t >= 34.0 && t <= 76.2;
+  const familyAlpha =
+    smoothstep(34.0, 35.2, t) * (1 - smoothstep(74.8, 75.6, t));
+
+  const cleanupStageT = smoothstep(60.0, 72.0, t);
+  const blanketFoldT = smoothstep(68.5, 72.2, t);
+  const familyDepartureT = smoothstep(69.5, 75.2, t);
 
   const windIntensity =
-    mixNum(0.16, 0.94, smoothstep(19.6, 26.8, t)) *
-    mixNum(1.0, 0.42, smoothstep(38.0, 44.0, t));
+    mixNum(0.18, 0.94, smoothstep(92.0, 108.0, t)) *
+    mixNum(1.0, 0.45, smoothstep(172.0, 192.0, t));
+
+  // Coals ignite during Act 2 setup & stay actively smoldering/burning after family departs!
+  const campfireLevel =
+    smoothstep(43.0, 47.0, t) *
+    mixNum(1.0, 0.78, smoothstep(62.0, 92.0, t)) *
+    mixNum(1.0, 0.16, smoothstep(138.0, 178.0, t));
 
   const emberFlightT =
-    t >= 21.4 && t <= 23.0 ? (t - 21.4) / 1.6 : t > 23.0 ? 1 : 0;
-  const emberLanded = t >= 23.0;
-  const grassIgnitionActive = emberLanded;
+    t >= 96.2 && t <= 100.0 ? (t - 96.2) / 3.8 : t > 100.0 ? 1 : 0;
+  const emberLanded = t >= 100.0;
 
-  // Campfire remains visually lit & smoldering after family leaves!
-  const campfireLevel =
-    mixNum(1.0, 0.72, smoothstep(12.0, 20.0, t)) *
-    mixNum(1.0, 0.14, smoothstep(29.0, 38.0, t));
-
-  // Initial dry grass burn bursts strictly upon ember touchdown at t=23.0s
+  // Gradual First Spark: dry vegetation smolders first (100..105s) -> small flames -> spreads
+  const grassSmolderT = emberLanded
+    ? smoothstep(100.0, 106.0, t) * (1 - smoothstep(118.0, 128.0, t))
+    : 0;
+  const grassIgnitionActive = t >= 100.0;
   const grassFireIntensity = emberLanded
-    ? smoothstep(23.0, 24.4, t) * (1 - smoothstep(32.5, 38.5, t))
+    ? smoothstep(102.8, 111.0, t) * (1 - smoothstep(158.0, 168.0, t))
     : 0;
 
-  // Main forest wildfire spreads smoothly after grass catches fire -> knocked down by Heli & Crews
-  const rawGrowth = emberLanded ? smoothstep(23.0, 31.0, t) : 0;
-  const heliSuppression = smoothstep(33.8, 36.8, t) * 0.56;
-  const groundSuppression = smoothstep(39.0, 42.2, t) * 0.34;
+  const wildfireActive = emberLanded && t <= 190.0;
+  const rawGrowth = emberLanded ? smoothstep(102.5, 134.0, t) : 0;
+  const heliSuppression = smoothstep(162.5, 168.5, t) * 0.56;
+  const groundSuppression = smoothstep(169.0, 175.8, t) * 0.36;
+  const aftermathDamp = smoothstep(175.8, 180.0, t) * 0.08;
   const wildfireScale = Math.max(
     0.0,
-    rawGrowth * (1 - heliSuppression - groundSuppression)
+    rawGrowth * (1 - heliSuppression - groundSuppression - aftermathDamp)
   );
+  const wildfireChar = emberLanded ? smoothstep(104.0, 140.0, t) : 0;
 
-  const wildfireChar = emberLanded ? smoothstep(23.0, 32.5, t) : 0;
-
-  const heliActive = t >= 30.8 && t <= 45.0;
-  const heliFlightT = Math.max(0, Math.min(1, (t - 30.8) / 14.2));
-  const waterDropT = t >= 33.4 && t <= 36.2 ? (t - 33.4) / 2.8 : 0;
+  // Act 6 Helicopter & Ground Crew Response
+  const heliActive = t >= 157.0 && t <= 182.0;
+  const heliFlightT = Math.max(0, Math.min(1, (t - 157.0) / 25.0));
+  const waterDropT = t >= 162.0 && t <= 166.5 ? (t - 162.0) / 4.5 : 0;
   const suppressionSteam = Math.max(
-    t >= 34.0 && t <= 37.8 ? Math.sin(((t - 34.0) / 3.8) * Math.PI) : 0,
-    t >= 39.2 && t <= 42.5 ? Math.sin(((t - 39.2) / 3.3) * Math.PI) * 0.65 : 0
+    t >= 162.5 && t <= 168.5 ? Math.sin(((t - 162.5) / 6.0) * Math.PI) : 0,
+    t >= 169.0 && t <= 176.5 ? Math.sin(((t - 169.0) / 7.5) * Math.PI) * 0.72 : 0
   );
 
-  const truckArrivalT = smoothstep(36.6, 38.8, t);
-  const crewAdvanceT = smoothstep(37.8, 39.4, t);
-  const groundCrewsActive = t >= 37.8;
+  const truckArrivalT = smoothstep(144.0, 153.0, t);
+  const truckDoorsOpenT =
+    smoothstep(153.2, 155.4, t) * (1 - smoothstep(184.0, 188.0, t));
+  const crewAdvanceT = smoothstep(154.5, 161.0, t);
+  const crewInspectT = smoothstep(176.0, 184.0, t);
+  const groundCrewsActive = t >= 154.0 && t < 194.0;
   const hoseStreamLevel =
-    t >= 39.2 && t <= 42.6
-      ? smoothstep(39.2, 39.6, t) * (1 - smoothstep(42.0, 42.6, t))
+    t >= 167.5 && t <= 176.0
+      ? smoothstep(167.5, 169.0, t) * (1 - smoothstep(174.5, 176.0, t))
       : 0;
 
   const godRaysOpacity =
-    (1 - smoothstep(21.0, 30.0, t) * 0.62) * (1 - smoothstep(43.5, 45.0, t));
+    (1 - smoothstep(95.0, 130.0, t) * 0.65) * (1 - smoothstep(189.0, 193.0, t));
   const sunWarmth =
-    1 - smoothstep(22.0, 30.0, t) * 0.4 + smoothstep(39.0, 44.2, t) * 0.32;
+    1 - smoothstep(105.0, 135.0, t) * 0.42 + smoothstep(175.0, 189.0, t) * 0.25;
 
+  const fadeToBlackT = smoothstep(190.0, 193.2, t);
   const messageLine1Opacity =
-    smoothstep(41.8, 42.6, t) * (1 - smoothstep(44.2, 45.0, t));
+    smoothstep(192.2, 194.0, t) * (1 - smoothstep(198.2, 199.8, t));
   const messageLine2Opacity =
-    smoothstep(42.7, 43.4, t) * (1 - smoothstep(44.2, 45.0, t));
-  const handoverFadeOut = smoothstep(44.0, 45.0, t);
+    smoothstep(194.2, 195.8, t) * (1 - smoothstep(198.2, 199.8, t));
+  const handoverFadeOut = smoothstep(198.4, 200.0, t);
 
   return {
     sceneNumber,
+    titleOpacity,
+    suvVisible,
+    carArrivalT,
+    carDepartureT,
+    suvDoorsOpenT,
+    suvTailgateOpenT,
+    setupStageT,
+    bbqActiveT,
+    familyVisible,
     familyAlpha,
     cleanupStageT,
     blanketFoldT,
     familyDepartureT,
-    carDepartureT,
-    campfireLevel,
     windIntensity,
+    campfireLevel,
     emberFlightT,
     emberLanded,
+    grassSmolderT,
     grassIgnitionActive,
     grassFireIntensity,
+    wildfireActive,
     wildfireScale,
     wildfireChar,
     heliActive,
@@ -274,11 +371,14 @@ export function evaluateCinematicStory(t: number): CinematicStoryState {
     waterDropT,
     suppressionSteam,
     truckArrivalT,
+    truckDoorsOpenT,
     crewAdvanceT,
+    crewInspectT,
     groundCrewsActive,
     hoseStreamLevel,
     godRaysOpacity,
     sunWarmth,
+    fadeToBlackT,
     messageLine1Opacity,
     messageLine2Opacity,
     handoverFadeOut,

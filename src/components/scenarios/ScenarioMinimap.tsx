@@ -10,6 +10,7 @@ import { windDirectionToVector2 } from '@/simulation/wind';
 import { getZoneCells } from '@/scenarios/engine';
 import type { ScenarioDefinition } from '@/scenarios/types';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
+import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
 
 export interface ScenarioMinimapProps {
@@ -34,6 +35,10 @@ export const ScenarioMinimap: React.FC<ScenarioMinimapProps> = ({
   const tickCount = useSimulationStore((s) => s.tickCount);
   const effectSeq = useSimulationStore((s) => s.lastEffectSummary.seq);
   const params = useSimulationStore((s) => s.params);
+  const activeTool = useScenarioStore((s) => s.activeTool);
+  const phase = useScenarioStore((s) => s.phase);
+  const firebreakHasAnchor = useScenarioStore((s) => s.firebreakHasAnchor);
+  const zoneTelemetry = useScenarioStore((s) => s.zoneTelemetry);
 
   // Cache static 100×100 terrain topography ImageData once per mount
   const terrainImageData = useMemo(() => {
@@ -179,12 +184,84 @@ export const ScenarioMinimap: React.FC<ScenarioMinimapProps> = ({
       ctx.restore();
     }
 
-    // Subtle grid crosshair labels
-    ctx.fillStyle = 'rgba(240, 247, 241, 0.72)';
+    // 2b. Red Danger Warning Ring around Protected / Critical zones
+    for (const { zone } of zoneCellsByType) {
+      if (zone.type !== 'PROTECTED' && zone.type !== 'CRITICAL') continue;
+      const zTel = zoneTelemetry[zone.id];
+      const threatened = Boolean(zTel?.breached || (zTel?.integrityPct ?? 100) < 98);
+      const cx = (zone.centerCol / GRID_SIZE) * canvas.width;
+      const cy = (zone.centerRow / GRID_SIZE) * canvas.height;
+      const warnRad = ((zone.radiusCells + 3.0) / GRID_SIZE) * canvas.width;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, warnRad, 0, Math.PI * 2);
+      ctx.strokeStyle = threatened ? 'rgba(239, 68, 68, 0.92)' : 'rgba(239, 68, 68, 0.48)';
+      ctx.lineWidth = threatened ? 2 : 1.2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2c. Active Firebreak Anchor Marker on minimap
+    if (
+      activeTool === 'FIREBREAK' &&
+      firebreakHasAnchor &&
+      fireRuntimeState.firebreakAnchor
+    ) {
+      const ax = (fireRuntimeState.firebreakAnchor.col / GRID_SIZE) * canvas.width;
+      const ay = (fireRuntimeState.firebreakAnchor.row / GRID_SIZE) * canvas.height;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Subtle grid crosshair labels & Wind Direction Arrow badge inside minimap
+    ctx.fillStyle = 'rgba(240, 247, 241, 0.78)';
     ctx.font = 'bold 9px monospace';
     ctx.fillText('N', canvas.width / 2 - 3, 10);
+
+    const wVec = windDirectionToVector2(params.windDirection);
+    const wAng = Math.atan2(wVec.x, -wVec.z);
+    const wx = canvas.width - 20;
+    const wy = 20;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(wx, wy, 13, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(10, 26, 13, 0.82)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.7)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.translate(wx, wy);
+    ctx.rotate(wAng);
+    ctx.beginPath();
+    ctx.moveTo(0, 7);
+    ctx.lineTo(0, -7);
+    ctx.lineTo(-3.5, -2.5);
+    ctx.moveTo(0, -7);
+    ctx.lineTo(3.5, -2.5);
+    ctx.strokeStyle = '#fb923c';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.restore();
     void pulse;
-  }, [scenario, terrainImageData, zoneCellsByType, tickCount, effectSeq]);
+  }, [
+    scenario,
+    terrainImageData,
+    zoneCellsByType,
+    tickCount,
+    effectSeq,
+    params.windDirection,
+    zoneTelemetry,
+    activeTool,
+    firebreakHasAnchor,
+  ]);
 
   const windVec = windDirectionToVector2(params.windDirection);
   const windAngleDeg = (Math.atan2(windVec.x, -windVec.z) * 180) / Math.PI;
@@ -193,13 +270,40 @@ export const ScenarioMinimap: React.FC<ScenarioMinimapProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
     const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
-    const col = Math.max(5, Math.min(94, Math.round(nx * GRID_SIZE)));
-    const row = Math.max(5, Math.min(94, Math.round(ny * GRID_SIZE)));
+    const col = Math.max(4, Math.min(95, Math.round(nx * GRID_SIZE)));
+    const row = Math.max(4, Math.min(95, Math.round(ny * GRID_SIZE)));
     const targetXZ = gridToWorldCenter(col, row);
-    const ty = sampleTerrainHeight(targetXZ.x, targetXZ.z) + 6;
+    const ty = sampleTerrainHeight(targetXZ.x, targetXZ.z);
+
+    const sc = useScenarioStore.getState();
+    const isInteractive = phase === 'ACTIVE' || phase === 'OBJECTIVE_COMPLETED';
+
+    if (isInteractive && activeTool === 'WATER') {
+      sc.deployWaterAtCell(col, row, targetXZ.x, ty, targetXZ.z);
+      return;
+    }
+
+    if (isInteractive && activeTool === 'FIREBREAK') {
+      const existingAnchor = fireRuntimeState.firebreakAnchor;
+      if (sc.firebreakHasAnchor && existingAnchor) {
+        sc.commitFirebreakSegment(existingAnchor.col, existingAnchor.row, col, row);
+      } else {
+        fireRuntimeState.firebreakAnchor = {
+          col,
+          row,
+          x: targetXZ.x,
+          y: ty,
+          z: targetXZ.z,
+          inBounds: true,
+        };
+        sc.setFirebreakHasAnchor(true);
+      }
+      return;
+    }
+
     useSimulationStore.getState().requestCameraFocus(
-      [targetXZ.x, ty + 88, Math.min(920, targetXZ.z + 150)],
-      [targetXZ.x, ty, targetXZ.z]
+      [targetXZ.x, ty + 94, Math.min(920, targetXZ.z + 156)],
+      [targetXZ.x, ty + 6, targetXZ.z]
     );
   };
 
@@ -230,8 +334,17 @@ export const ScenarioMinimap: React.FC<ScenarioMinimapProps> = ({
           width={sizePx}
           height={sizePx}
           onClick={handleMinimapClick}
-          title="Kameranızı həmin sektora yönəltmək üçün klikləyin"
-          className="block w-full h-auto cursor-pointer"
+          data-testid="scenario-minimap-canvas"
+          title={
+            activeTool === 'WATER'
+              ? 'Xəritəyə klikləyərək birbaşa su atın'
+              : activeTool === 'FIREBREAK'
+              ? 'Xəritədə 1-ci və 2-ci nöqtəyə klikləyərək zolaq çəkin'
+              : 'Kameranı həmin sektora yönəltmək üçün klikləyin'
+          }
+          className={`block w-full h-auto ${
+            activeTool !== 'NONE' ? 'cursor-crosshair' : 'cursor-pointer'
+          }`}
         />
       </div>
 
@@ -250,6 +363,16 @@ export const ScenarioMinimap: React.FC<ScenarioMinimapProps> = ({
           <span className="w-2 h-2 rounded-full bg-[#b28044] inline-block" /> Zolaq
         </span>
       </div>
+
+      <p className="text-[10px] text-amber-200/90 bg-forest-950/75 border border-forest-700/50 rounded px-2 py-1 leading-tight">
+        {activeTool === 'FIREBREAK'
+          ? firebreakHasAnchor
+            ? 'İndi 2-ci nöqtəyə (xəritədə və ya 3D-də) klikləyin.'
+            : 'Mavi dəhliz boyunca xəritədə və ya 3D-də 2 nöqtə seçin.'
+          : activeTool === 'WATER'
+          ? 'Xəritədə və ya 3D-də alovun üstünə klikləyərək su atın.'
+          : 'Kameranı yönəltmək üçün xəritəyə klikləyin.'}
+      </p>
     </div>
   );
 };

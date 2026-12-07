@@ -1,7 +1,7 @@
 // ============================================================
 // Cinematic Intro Story State Store (Zustand)
-// Drives deterministic 44s 3D opening sequence, audio mute state,
-// seamless transition into platform, and full clean Skip / Replay.
+// Drives deterministic 200s (3m20s) THE LAST EMBER 8-Act experience,
+// audio mute/volume controls, seamless simulation integration & clean reset.
 // ============================================================
 
 import { create } from 'zustand';
@@ -9,11 +9,12 @@ import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
 } from '@/r3f/camera/cameraConstants';
+import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useSimulationStore } from '@/store/simulationStore';
 
 export type CinematicStatus = 'PLAYING' | 'COMPLETED' | 'SKIPPED';
 
-export const CINEMATIC_TOTAL_DURATION = 45.0;
+export const CINEMATIC_TOTAL_DURATION = 200.0;
 
 interface CinematicStoreState {
   status: CinematicStatus;
@@ -64,10 +65,10 @@ export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
 
   skipIntro: () => {
     if (get().status !== 'PLAYING') return;
-    // Immediately align main platform camera to canonical vista on skip
-    useSimulationStore
-      .getState()
-      .requestCameraFocus(DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET);
+    fireRuntimeState.reset();
+    const sim = useSimulationStore.getState();
+    sim.resetSimulation(true);
+    sim.requestCameraFocus(DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET);
     set({
       status: 'SKIPPED',
       elapsedSec: CINEMATIC_TOTAL_DURATION,
@@ -77,9 +78,10 @@ export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
 
   completeIntro: () => {
     if (get().status !== 'PLAYING') return;
-    useSimulationStore
-      .getState()
-      .requestCameraFocus(DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET);
+    fireRuntimeState.reset();
+    const sim = useSimulationStore.getState();
+    sim.resetSimulation(true);
+    sim.requestCameraFocus(DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET);
     set({
       status: 'COMPLETED',
       elapsedSec: CINEMATIC_TOTAL_DURATION,
@@ -88,9 +90,9 @@ export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
   },
 
   replayIntro: () => {
-    // Ensure main landing top section is visible & worker isn't running stale fire underneath
+    fireRuntimeState.reset();
     const sim = useSimulationStore.getState();
-    if (sim.isRunning || sim.metrics.activeBurningCount > 0) {
+    if (sim.isRunning || sim.hasStarted || sim.metrics.activeBurningCount > 0 || sim.metrics.burnedCount > 0) {
       sim.resetSimulation(true);
     }
     set((state) => ({

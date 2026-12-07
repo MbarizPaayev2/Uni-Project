@@ -6,9 +6,11 @@
 // ============================================================
 
 import { Vector3 } from 'three';
+import { useSimulationStore } from '@/store/simulationStore';
 import {
   CAMPFIRE_POS,
   EMBER_LANDING_POS,
+  SUV_PARKED_POS,
   type CinematicStoryState,
 } from './timeline';
 
@@ -29,6 +31,10 @@ export class CinematicAudioEngine {
 
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private forestBedGain: GainNode | null = null;
+  private picnicAmbienceGain: GainNode | null = null;
+  private vehicleEngineGain: GainNode | null = null;
+  private vehicleEngineOsc: OscillatorNode | null = null;
   private campfireGain: GainNode | null = null;
   private grassFireGain: GainNode | null = null;
   private grassFireFilter: BiquadFilterNode | null = null;
@@ -36,8 +42,11 @@ export class CinematicAudioEngine {
   private wildfireFilter: BiquadFilterNode | null = null;
   private rotorGain: GainNode | null = null;
   private waterGain: GainNode | null = null;
+  private steamGain: GainNode | null = null;
   private sirenGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private musicOscA: OscillatorNode | null = null;
+  private musicOscB: OscillatorNode | null = null;
 
   private buffers: Partial<Record<AudioKey, AudioBuffer>> = {};
   private loadedLoopsStarted = new Set<AudioKey>();
@@ -47,8 +56,11 @@ export class CinematicAudioEngine {
   private disposed = false;
   private lastBirdTrigger = -10;
   private wasGrassIgnited = false;
+  private prevSuvDoorsOpen = false;
+  private prevTruckDoorsOpen = false;
   private campVec = new Vector3(...CAMPFIRE_POS);
   private grassVec = new Vector3(...EMBER_LANDING_POS);
+  private suvVec = new Vector3(...SUV_PARKED_POS);
   private wildfireVec = new Vector3(14.5, CAMPFIRE_POS[1], 74.0);
 
   private createPinkNoiseBuffer(ctx: AudioContext, seconds = 3): AudioBuffer {
@@ -188,15 +200,85 @@ export class CinematicAudioEngine {
       sirenGain.connect(comp);
       this.sirenGain = sirenGain;
 
-      // 8. Ending Calm Acoustic Pad (Scene 08)
+      // 1b. Forest Canopy Ambience Bed
+      const forestSrc = ctx.createBufferSource();
+      forestSrc.buffer = noiseBuf;
+      forestSrc.loop = true;
+      const forestFilter = ctx.createBiquadFilter();
+      forestFilter.type = 'lowpass';
+      forestFilter.frequency.value = 540;
+      const forestBedGain = ctx.createGain();
+      forestBedGain.gain.value = 0.0;
+      forestSrc.connect(forestFilter).connect(forestBedGain).connect(comp);
+      forestSrc.start();
+      this.scheduledSources.push(forestSrc);
+      this.forestBedGain = forestBedGain;
+
+      // 1c. Family Picnic Warm Outdoor Ambience (Act 2–3)
+      const picnicSrc = ctx.createBufferSource();
+      picnicSrc.buffer = noiseBuf;
+      picnicSrc.loop = true;
+      const picnicFilter = ctx.createBiquadFilter();
+      picnicFilter.type = 'bandpass';
+      picnicFilter.frequency.value = 1150;
+      picnicFilter.Q.value = 1.4;
+      const picnicAmbienceGain = ctx.createGain();
+      picnicAmbienceGain.gain.value = 0.0;
+      picnicSrc.connect(picnicFilter).connect(picnicAmbienceGain).connect(comp);
+      picnicSrc.start();
+      this.scheduledSources.push(picnicSrc);
+      this.picnicAmbienceGain = picnicAmbienceGain;
+
+      // 1d. Vehicle Engine Drive/Idle Rumble (SUV & Fire Engine)
+      const engOsc = ctx.createOscillator();
+      engOsc.type = 'sawtooth';
+      engOsc.frequency.value = 58;
+      const engFilter = ctx.createBiquadFilter();
+      engFilter.type = 'lowpass';
+      engFilter.frequency.value = 160;
+      const engGain = ctx.createGain();
+      engGain.gain.value = 0.0;
+      engOsc.connect(engFilter).connect(engGain).connect(comp);
+      engOsc.start();
+      this.scheduledSources.push(engOsc);
+      this.vehicleEngineOsc = engOsc;
+      this.vehicleEngineGain = engGain;
+
+      // 6b. Suppression Steam Hiss
+      const steamSrc = ctx.createBufferSource();
+      steamSrc.buffer = noiseBuf;
+      steamSrc.loop = true;
+      const steamFilter = ctx.createBiquadFilter();
+      steamFilter.type = 'bandpass';
+      steamFilter.frequency.value = 2600;
+      steamFilter.Q.value = 0.8;
+      const steamGain = ctx.createGain();
+      steamGain.gain.value = 0.0;
+      steamSrc.connect(steamFilter).connect(steamGain).connect(comp);
+      steamSrc.start();
+      this.scheduledSources.push(steamSrc);
+      this.steamGain = steamGain;
+
+      // 8. Adaptive Cinematic Musical Underscore (Warm Fifth Pad across Acts 1–8)
       const padOsc = ctx.createOscillator();
       padOsc.type = 'sine';
       padOsc.frequency.value = 196;
+      const padOscB = ctx.createOscillator();
+      padOscB.type = 'triangle';
+      padOscB.frequency.value = 293.66;
+      const padFilter = ctx.createBiquadFilter();
+      padFilter.type = 'lowpass';
+      padFilter.frequency.value = 480;
       const musicGain = ctx.createGain();
       musicGain.gain.value = 0.0;
-      padOsc.connect(musicGain).connect(comp);
+      padOsc.connect(padFilter);
+      padOscB.connect(padFilter);
+      padFilter.connect(musicGain).connect(comp);
       padOsc.start();
-      this.scheduledSources.push(padOsc);
+      padOscB.start();
+      this.scheduledSources.push(padOsc, padOscB);
+      this.musicOscA = padOsc;
+      this.musicOscB = padOscB;
       this.musicGain = musicGain;
 
       void this.preloadRealAudioBuffers();
@@ -300,6 +382,22 @@ export class CinematicAudioEngine {
     osc.stop(now + 0.18);
   }
 
+  private triggerDoorThud(heavy = false): void {
+    if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(heavy ? 110 : 145, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + 0.14);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(heavy ? 0.24 : 0.16, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    osc.connect(g).connect(this.compressor);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
   private distAtten(camPos: Vector3, srcPos: Vector3, refDist: number, maxDist: number): number {
     const d = camPos.distanceTo(srcPos);
     if (d <= refDist) return 1.0;
@@ -327,13 +425,16 @@ export class CinematicAudioEngine {
     this.masterGain.gain.setTargetAtTime(targetMaster, now, 0.08);
     if (muted || targetMaster <= 0.001) return;
 
-    // Gentle morning birdsong strictly in serene picnic Scenes 01–02
-    if (story.sceneNumber <= 2 && tSec - this.lastBirdTrigger > 2.8) {
+    // Gentle morning birdsong in serene Acts 1–2 (and quiet return in Act 7 contrast)
+    if ((story.sceneNumber <= 2 || story.sceneNumber === 7) && tSec - this.lastBirdTrigger > (story.sceneNumber === 7 ? 4.8 : 2.8)) {
       this.lastBirdTrigger = tSec;
       this.triggerBirdChirp();
     }
 
-    // Forest Wind Gusts synced with physical story.windIntensity
+    // Layer 1: Forest Canopy Ambience & Layer 2: Wind Gusts
+    const forestVol = story.sceneNumber <= 3 ? 0.075 : story.sceneNumber >= 7 ? 0.045 : 0.025;
+    this.forestBedGain?.gain.setTargetAtTime(forestVol, now, 0.22);
+
     const windVol = 0.06 + story.windIntensity * 0.22;
     this.windGain?.gain.setTargetAtTime(windVol, now, 0.16);
     this.windFilter?.frequency.setTargetAtTime(
@@ -341,6 +442,36 @@ export class CinematicAudioEngine {
       now,
       0.18
     );
+
+    // Layer 3: Vehicle Engine (SUV arrival/departure + Fire Engine arrival) & Door Thuds
+    const suvMoving =
+      story.suvVisible && (story.carArrivalT < 0.99 || story.carDepartureT > 0.01);
+    const truckMoving =
+      story.truckArrivalT > 0.01 && story.truckArrivalT < 0.98;
+    const engAtten = this.distAtten(camPos, this.suvVec, 8.0, 75.0);
+    const engVol = suvMoving ? 0.08 * engAtten : truckMoving ? 0.12 : 0.0;
+    this.vehicleEngineGain?.gain.setTargetAtTime(engVol, now, 0.15);
+    this.vehicleEngineOsc?.frequency.setTargetAtTime(
+      truckMoving ? 46 : 62 + story.carDepartureT * 26,
+      now,
+      0.15
+    );
+
+    const suvDoorsNow = story.suvDoorsOpenT > 0.35;
+    if (suvDoorsNow !== this.prevSuvDoorsOpen) {
+      this.prevSuvDoorsOpen = suvDoorsNow;
+      this.triggerDoorThud(false);
+    }
+    const truckDoorsNow = story.truckDoorsOpenT > 0.35;
+    if (truckDoorsNow !== this.prevTruckDoorsOpen) {
+      this.prevTruckDoorsOpen = truckDoorsNow;
+      this.triggerDoorThud(true);
+    }
+
+    // Layer 4: Family Picnic Warm Outdoor Ambience
+    const picnicVol =
+      story.familyAlpha > 0.2 && story.sceneNumber <= 3 ? 0.032 * story.familyAlpha : 0.0;
+    this.picnicAmbienceGain?.gain.setTargetAtTime(picnicVol, now, 0.2);
 
     // Stage A: Cozy Campfire Crackle (attenuated by distance to stone campfire pit)
     const campAtten = this.distAtten(camPos, this.campVec, 5.5, 48.0);
@@ -365,12 +496,14 @@ export class CinematicAudioEngine {
       0.15
     );
 
-    // Stage D: Wildfire Escalation Roar (tracks wildfireScale smoothly, drops on suppression!)
+    // Stage D: Wildfire Escalation Roar (tracks real simulation activeBurningCount + story.wildfireScale!)
+    const liveFireNorm = Math.min(1, useSimulationStore.getState().metrics.activeBurningCount / 220);
+    const effectiveFire = Math.max(story.wildfireScale, liveFireNorm * 0.9);
     const fireAtten = this.distAtten(camPos, this.wildfireVec, 18.0, 110.0);
-    const roarVol = Math.pow(story.wildfireScale, 0.85) * 0.46 * fireAtten;
+    const roarVol = Math.pow(effectiveFire, 0.85) * 0.46 * fireAtten;
     this.wildfireGain?.gain.setTargetAtTime(roarVol, now, 0.18);
     this.wildfireFilter?.frequency.setTargetAtTime(
-      480 + story.wildfireScale * 2900,
+      480 + effectiveFire * 2900,
       now,
       0.22
     );
@@ -380,20 +513,42 @@ export class CinematicAudioEngine {
     const rotorVol = story.heliActive ? 0.36 * heliAtten : 0.0;
     this.rotorGain?.gain.setTargetAtTime(rotorVol, now, 0.14);
 
-    // Water Deluge + Ground Hose Jet Pressurized Spray
+    // Water Deluge + Ground Hose Jet Pressurized Spray + Suppression Steam Hiss
     const waterVol =
-      (story.waterDropT > 0.02 && story.waterDropT < 0.96 ? 0.3 : 0.0) +
-      story.hoseStreamLevel * 0.22;
+      (story.waterDropT > 0.02 && story.waterDropT < 0.96 ? 0.32 : 0.0) +
+      story.hoseStreamLevel * 0.24;
     this.waterGain?.gain.setTargetAtTime(waterVol, now, 0.1);
+    this.steamGain?.gain.setTargetAtTime(story.suppressionSteam * 0.18, now, 0.14);
 
     // Subtle Emergency Truck Siren while rolling in along lane
     const truckArriving =
       story.truckArrivalT > 0.02 && story.truckArrivalT < 0.95;
     this.sirenGain?.gain.setTargetAtTime(truckArriving ? 0.18 : 0.0, now, 0.18);
 
-    // Calm Documentary Ending Pad (Scene 08)
-    const endingPad = story.sceneNumber === 8 ? 0.075 * (1 - story.handoverFadeOut) : 0.0;
-    this.musicGain?.gain.setTargetAtTime(endingPad, now, 0.3);
+    // Adaptive Cinematic Musical Underscore across Acts 1–8
+    let targetPadVol = 0.0;
+    let freqA = 196;
+    let freqB = 293.66;
+    if (story.sceneNumber <= 2) {
+      targetPadVol = 0.035; // Warm pastoral opening
+      freqA = 196;
+      freqB = 293.66;
+    } else if (story.sceneNumber === 4 || story.sceneNumber === 5) {
+      targetPadVol = 0.048 * Math.max(0.4, story.wildfireScale); // Somber low tension
+      freqA = 146.83;
+      freqB = 220.0;
+    } else if (story.sceneNumber === 6) {
+      targetPadVol = 0.042; // Urgent rescue fifth
+      freqA = 164.81;
+      freqB = 246.94;
+    } else if (story.sceneNumber >= 7) {
+      targetPadVol = 0.072 * (1 - story.handoverFadeOut); // Poignant aftermath / final message
+      freqA = 196;
+      freqB = 293.66;
+    }
+    this.musicOscA?.frequency.setTargetAtTime(freqA, now, 0.45);
+    this.musicOscB?.frequency.setTargetAtTime(freqB, now, 0.45);
+    this.musicGain?.gain.setTargetAtTime(targetPadVol, now, 0.35);
   }
 
   public dispose(): void {

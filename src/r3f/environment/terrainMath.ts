@@ -138,7 +138,14 @@ export function sampleTerrainHeight(x: number, z: number): number {
 
   const rawHeight =
     (12 + hills + mountains + midRolls) * vistaFlatten + micro + outerRidges;
-  return Math.max(0.5, rawHeight);
+
+  // Smooth oval depression for Woodland Spring Pond at (15.5, 102.0)
+  const pondDx = (x - 15.5) / 5.4;
+  const pondDz = (z - 102.0) / 4.6;
+  const pondR = Math.hypot(pondDx, pondDz);
+  const pondDip = pondR < 1.35 ? (1 - smoothstep(0.35, 1.35, pondR)) * 0.65 : 0;
+
+  return Math.max(0.5, rawHeight - pondDip);
 }
 
 /**
@@ -236,6 +243,13 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
     picnicClearMask = smoothstep(11.5, 18.5, gladeRadius);
   }
 
+  // Woodland Spring Pond clearing at [x: 15.5, z: 102.0] (~5.2m clear core so no trees grow in water)
+  let pondClearMask = 1;
+  if (x > 6 && x < 25 && z > 92 && z < 112) {
+    const pondDist = Math.hypot(x - 15.5, z - 102.0);
+    pondClearMask = smoothstep(5.2, 7.6, pondDist);
+  }
+
   // Keep curved forest access road corridor drivable while framing road tightly with trees
   const roadDist = distanceToAccessRoadMeters(x, z);
   const roadClearMask = roadDist < 8 ? smoothstep(3.6, 6.2, roadDist) : 1;
@@ -255,6 +269,6 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
     macroMask * 0.24 +
     (gladeNoise < -0.48 ? (gladeNoise + 0.48) * 1.45 : 0);
 
-  density *= picnicClearMask * roadClearMask * camClearMask * slopeSuitability;
+  density *= picnicClearMask * pondClearMask * roadClearMask * camClearMask * slopeSuitability;
   return Math.max(0, Math.min(1, density));
 }

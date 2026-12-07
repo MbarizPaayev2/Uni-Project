@@ -455,19 +455,20 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       if (gCount > 0) gf.instanceMatrix.needsUpdate = true;
     }
 
-    // 4. Expanding Dry-Grass -> Pine-Canopy Wildfire Flames (Strictly after ember touchdown!)
+    // 4. Expanding Dry-Grass -> Pine-Canopy Ignition Corridor (Act 4 -> Act 5)
+    // Macro wildfire spread across the forest is rendered by real FireRenderer/SmokeSystem!
     const ff = fireFlamesRef.current;
     if (ff) {
       let count = 0;
-      if (story.emberLanded && story.wildfireScale > 0.005) {
+      if (story.emberLanded && story.wildfireScale > 0.015) {
+        const progressThreshold = Math.min(1, Math.max(0, (t - 102.8) / 26.0));
         for (let i = 0; i < FIRE_CLUSTER_NODES.length; i++) {
           const node = FIRE_CLUSTER_NODES[i];
-          const progressThreshold = Math.min(1, Math.max(0, (t - 23.0) / 8.0));
           if (progressThreshold < node.ignitionDelay) continue;
-          const age = Math.min(1, (progressThreshold - node.ignitionDelay) * 4.5);
+          const age = Math.min(1, (progressThreshold - node.ignitionDelay) * 3.5);
           const heightScale =
-            node.baseScale * age * (0.28 + story.wildfireScale * 0.95);
-          if (heightScale < 0.12) continue;
+            node.baseScale * 0.62 * age * (0.25 + story.wildfireScale * 0.85);
+          if (heightScale < 0.14) continue;
 
           const wy = sampleTerrainHeight(node.x, node.z);
           const windTilt = Math.sin(waveT * 6.5 + node.phase) * 0.25 * story.windIntensity;
@@ -512,10 +513,28 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         }
       }
 
+      // Act 4 gradual dry-grass smoldering wisps BEFORE flames erupt (100..118s)
+      if (story.grassSmolderT > 0.02) {
+        for (let i = 0; i < 10 && count < 64; i++) {
+          const cycle = ((waveT * 0.34 + i / 10) % 1);
+          const ox = Math.sin(i * 2.3) * 0.45 + cycle * story.windIntensity * 2.8;
+          const oz = Math.cos(i * 1.7) * 0.45 - cycle * story.windIntensity * 3.2;
+          const wx = EMBER_LANDING_POS[0] + ox;
+          const wz = EMBER_LANDING_POS[2] + oz;
+          const wy = sampleTerrainHeight(wx, wz) + 0.15 + cycle * 3.6;
+          const sc = (0.45 + cycle * 1.45) * story.grassSmolderT * Math.sin(cycle * Math.PI);
+          if (sc < 0.08) continue;
+          dummyPos.set(wx, wy, wz);
+          dummyScale.set(sc * 1.15, sc, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          sm.setMatrixAt(count++, dummyMat);
+        }
+      }
+
       // Cohesive billowing wildfire smoke column (activates only after ember lands!)
       if (story.emberLanded && (story.wildfireScale > 0.03 || story.wildfireChar > 0.15)) {
         const smokeWeight = Math.max(story.wildfireScale, story.wildfireChar * 0.5);
-        for (let i = 0; i < 56 && count < 64; i++) {
+        for (let i = 0; i < 46 && count < 64; i++) {
           const cycle = ((waveT * 0.11 + i / 56) % 1);
           const seedA = Math.sin(i * 12.7 + 0.4);
           const seedB = Math.cos(i * 19.3 - 0.8);
