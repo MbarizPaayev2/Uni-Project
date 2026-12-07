@@ -1,14 +1,19 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { SectionContainer } from '@/components/layout/SectionContainer';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import {
   ArrowRightIcon,
+  CompassIcon,
   ShieldIcon,
   WindIcon,
 } from '@/components/ui/Icons';
+import {
+  ScenarioGuideModal,
+  type GuideTabId,
+} from '@/components/scenarios/ScenarioGuideModal';
 import { SCENARIO_DEFINITIONS } from '@/scenarios/definitions';
 import type { ScenarioDifficulty } from '@/scenarios/types';
 import { useScenarioStore } from '@/store/scenarioStore';
@@ -26,6 +31,13 @@ const DIFFICULTY_BADGE: Record<
 export const SectionScenarioFrame: React.FC = () => {
   const selectScenario = useScenarioStore((s) => s.selectScenario);
   const phase = useScenarioStore((s) => s.phase);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideTab, setGuideTab] = useState<GuideTabId>('overview');
+
+  const openGuide = (tab: GuideTabId) => {
+    setGuideTab(tab);
+    setGuideOpen(true);
+  };
 
   return (
     <SectionContainer id="scenario" tone="charcoal" minHeight="85vh">
@@ -59,6 +71,15 @@ export const SectionScenarioFrame: React.FC = () => {
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-[#38bdf8]" /> Müdafiə Zolağı
             </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => openGuide('overview')}
+              leftIcon={<CompassIcon className="w-3.5 h-3.5 text-amber-300" />}
+              data-testid="open-scenario-guide-btn"
+            >
+              Addım-addım Bələdçi
+            </Button>
           </div>
         </div>
 
@@ -149,26 +170,45 @@ export const SectionScenarioFrame: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 pt-3 border-t border-forest-800/80">
-                  <span className="text-[11px] font-mono text-text-muted">
+                <div className="flex items-center justify-between gap-2 pt-3 border-t border-forest-800/80">
+                  <span className="text-[11px] font-mono text-text-muted truncate">
                     {scenario.locationAz}
                   </span>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={phase !== 'IDLE'}
-                    onClick={() => selectScenario(scenario.id)}
-                    rightIcon={<ArrowRightIcon className="w-3.5 h-3.5" />}
-                    data-testid={`select-scenario-${scenario.id}`}
-                  >
-                    Ssenariyə Başla
-                  </Button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => openGuide(scenario.id)}
+                      data-testid={`guide-scenario-${scenario.id}`}
+                    >
+                      Necə etməli?
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={phase !== 'IDLE'}
+                      onClick={() => selectScenario(scenario.id)}
+                      rightIcon={<ArrowRightIcon className="w-3.5 h-3.5" />}
+                      data-testid={`select-scenario-${scenario.id}`}
+                    >
+                      Ssenariyə Başla
+                    </Button>
+                  </div>
                 </div>
               </article>
             );
           })}
         </div>
       </div>
+
+      <ScenarioGuideModal
+        open={guideOpen}
+        initialTab={guideTab}
+        onClose={() => setGuideOpen(false)}
+        onStartScenario={(id) => {
+          if (phase === 'IDLE') selectScenario(id);
+        }}
+      />
     </SectionContainer>
   );
 };

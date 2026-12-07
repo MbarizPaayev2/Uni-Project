@@ -25,6 +25,7 @@ import type { ScenarioZone, ZoneTelemetrySnapshot } from '@/scenarios/types';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
+import { ScenarioHelicopter3D } from './ScenarioHelicopter3D';
 
 const ZONE_BORDER_Y_OFFSET = 0.65;
 const CURSOR_RING_SEGMENTS = 48;
@@ -475,6 +476,9 @@ export const ScenarioVisuals3D: React.FC = () => {
         frustumCulled={false}
         receiveShadow
       />
+
+      {/* 3D Rescue 112 Firefighting Helicopter (MS-04 Aerial Water Support) */}
+      <ScenarioHelicopter3D />
     </group>
   );
 };

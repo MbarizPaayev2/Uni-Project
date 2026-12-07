@@ -21,6 +21,11 @@ import {
   precomputeScenarioRuntime,
   type ScenarioPrecomputedRuntime,
 } from '@/scenarios/engine';
+import {
+  CUSTOM_LIVE_SCRIPTS,
+  isContainmentPending,
+  pickPriorityBurningCell,
+} from '@/scenarios/liveGuideScripts';
 import type {
   ScenarioDefinition,
   ScenarioEvaluationResult,
@@ -37,6 +42,11 @@ export interface ScenarioToastNotice {
   titleAz: string;
   messageAz: string;
   severity: 'INFO' | 'WARNING' | 'CRITICAL' | 'SUCCESS';
+}
+
+export interface HelicopterFlightMission {
+  seq: number;
+  targets: Array<{ x: number; y: number; z: number }>;
 }
 
 interface ScenarioStoreState {
@@ -70,10 +80,18 @@ interface ScenarioStoreState {
   eventLog: ScenarioLogEntry[];
   latestToast: ScenarioToastNotice | null;
   evaluation: ScenarioEvaluationResult | null;
+  guidedDemoActive: boolean;
+  guidedDemoMessageAz: string | null;
+  guidedDemoSegmentIdx: number;
+  helicopterCooldownRemaining: number;
+  helicopterDropsUsed: number;
+  helicopterFlight: HelicopterFlightMission | null;
 
   // Actions
   selectScenario: (scenarioId: string) => void;
   deployScenario: () => void;
+  startPracticalDemo: (scenarioId?: string) => void;
+  stopPracticalDemo: () => void;
   setActiveTool: (tool: ScenarioResponseTool) => void;
   setFirebreakHasAnchor: (hasAnchor: boolean) => void;
   cancelFirebreakAnchor: () => void;
@@ -100,6 +118,7 @@ interface ScenarioStoreState {
   ) => boolean;
   autoCarveContainmentCorridor: () => boolean;
   autoWaterFrontline: () => boolean;
+  deployHelicopterDrop: () => boolean;
 
   // Authoritative step evaluator (called cleanly as worker progresses)
   syncFromSimulationTick: () => void;
@@ -152,6 +171,12 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
   eventLog: [],
   latestToast: null,
   evaluation: null,
+  guidedDemoActive: false,
+  guidedDemoMessageAz: null,
+  guidedDemoSegmentIdx: 0,
+  helicopterCooldownRemaining: 0,
+  helicopterDropsUsed: 0,
+  helicopterFlight: null,
 
   selectScenario: (scenarioId) => {
     const scenario = getScenarioById(scenarioId) ?? SCENARIO_DEFINITIONS[0];
@@ -289,7 +314,59 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
         severity: 'INFO',
       },
       evaluation: null,
+      guidedDemoActive: false,
+      guidedDemoMessageAz: null,
+      guidedDemoSegmentIdx: 0,
+      helicopterCooldownRemaining: 0,
+      helicopterDropsUsed: 0,
+      helicopterFlight: null,
     }));
+  },
+
+  startPracticalDemo: (scenarioId) => {
+    const state = get();
+    if (scenarioId && state.activeScenario?.id !== scenarioId) {
+      get().selectScenario(scenarioId);
+      get().deployScenario();
+    } else if (state.phase === 'IDLE' || state.phase === 'BRIEFING') {
+      if (!state.activeScenario && scenarioId) {
+        get().selectScenario(scenarioId);
+      }
+      get().deployScenario();
+    } else if (state.phase === 'PAUSED') {
+      get().resumeScenario();
+    } else if (state.phase === 'COMPLETED' || state.phase === 'FAILED') {
+      get().deployScenario();
+    }
+
+    const active = get().activeScenario;
+    if (active) {
+      const tx = active.cameraView.target[0];
+      const ty = active.cameraView.target[1];
+      const tz = active.cameraView.target[2];
+      useSimulationStore.getState().requestCameraFocus(
+        [tx, ty + 165, tz + 48],
+        [tx, ty, tz]
+      );
+    }
+
+    set({
+      guidedDemoActive: true,
+      guidedDemoSegmentIdx: 0,
+      guidedDemoMessageAz:
+        CUSTOM_LIVE_SCRIPTS[active?.id ?? '']?.messages.diggingAz(
+          CUSTOM_LIVE_SCRIPTS[active?.id ?? '']?.firebreakSegments[0]?.labelAz ??
+            'Mavi dəhliz'
+        ) ?? 'Canlı Praktiki Demo (1/3): Mavi dəhlizdə müdafiə xəndəyi qazılır...',
+    });
+  },
+
+  stopPracticalDemo: () => {
+    set({
+      guidedDemoActive: false,
+      guidedDemoMessageAz: null,
+      guidedDemoSegmentIdx: 0,
+    });
   },
 
   setActiveTool: (tool) => {
@@ -442,12 +519,22 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
     const state = get();
     const scenario = state.activeScenario;
     if (!scenario) return false;
+    set({ activeTool: 'FIREBREAK', firebreakHasAnchor: false });
+    fireRuntimeState.firebreakAnchor = null;
+
+    const script = CUSTOM_LIVE_SCRIPTS[scenario.id];
+    if (script) {
+      for (const seg of script.firebreakSegments) {
+        if (get().commitFirebreakSegment(seg.colA, seg.rowA, seg.colB, seg.rowB)) {
+          return true;
+        }
+      }
+    }
+
     const zone = scenario.zones.find((z) => z.type === 'CONTAINMENT');
     if (!zone) return false;
     const start = zone.corridorStart ?? { col: Math.max(4, zone.centerCol - 4), row: zone.centerRow };
     const end = zone.corridorEnd ?? { col: Math.min(95, zone.centerCol + 4), row: zone.centerRow };
-    set({ activeTool: 'FIREBREAK', firebreakHasAnchor: false });
-    fireRuntimeState.firebreakAnchor = null;
     return get().commitFirebreakSegment(start.col, start.row, end.col, end.row);
   },
 
@@ -474,6 +561,91 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
     const wy = sampleTerrainHeight(wx, wz);
     set({ activeTool: 'WATER' });
     return get().deployWaterAtCell(col, row, wx, wy, wz);
+  },
+
+  deployHelicopterDrop: () => {
+    const state = get();
+    const scenario = state.activeScenario;
+    if (
+      !scenario ||
+      (state.phase !== 'ACTIVE' && state.phase !== 'OBJECTIVE_COMPLETED')
+    ) {
+      return false;
+    }
+
+    if (state.helicopterCooldownRemaining > 0.05) {
+      set({
+        lastToolFeedbackAz: `Helikopter yanacaq/su doldurur: ${state.helicopterCooldownRemaining.toFixed(1)}s`,
+      });
+      return false;
+    }
+
+    const burning = fireRuntimeState.burningCells;
+    if (burning.length === 0) return false;
+
+    // Pick up to 3 spatially separated burning fronts so one aerial pass hits multiple fronts
+    const script = CUSTOM_LIVE_SCRIPTS[scenario.id];
+    const picked: Array<{ col: number; row: number }> = [];
+
+    if (script) {
+      picked.push(
+        pickPriorityBurningCell(
+          burning,
+          script,
+          scenario.origins[0]?.col ?? 50,
+          scenario.origins[0]?.row ?? 50
+        )
+      );
+    }
+
+    for (let i = 0; i < burning.length && picked.length < 3; i++) {
+      const idx = burning[i];
+      const col = idx % GRID_SIZE;
+      const row = Math.floor(idx / GRID_SIZE);
+      const farEnough = picked.every(
+        (p) => Math.hypot(p.col - col, p.row - row) >= 5.5
+      );
+      if (farEnough) {
+        picked.push({ col, row });
+      }
+    }
+
+    const simStore = useSimulationStore.getState();
+    const worldTargets: Array<{ x: number; y: number; z: number }> = [];
+    for (const pt of picked) {
+      const w = gridToWorldCenter(pt.col, pt.row);
+      const wy = sampleTerrainHeight(w.x, w.z);
+      worldTargets.push({ x: w.x, y: wy, z: w.z });
+      fireRuntimeState.pushWaterBurst(w.x, wy, w.z, 4.2 * 20);
+      simStore.enqueueWaterSuppress(pt.col, pt.row, 4.2, 1.0);
+    }
+
+    set({
+      helicopterCooldownRemaining: 8,
+      helicopterDropsUsed: state.helicopterDropsUsed + 1,
+      helicopterFlight: {
+        seq: (state.helicopterFlight?.seq ?? 0) + 1,
+        targets: worldTargets,
+      },
+      lastToolFeedbackAz: `🚁 Helikopter Dəstəyi: ${picked.length} cəbhəyə havadan su bombası atıldı!`,
+      latestToast: {
+        id: `toast-heli-${Date.now()}`,
+        titleAz: '🚁 Helikopter Hava Dəstəyi',
+        messageAz: `${picked.length} aktiv yanğın ocağına yüksək həcmli su atışı edildi.`,
+        severity: 'INFO',
+      },
+      eventLog: [
+        {
+          id: `log-heli-${Date.now()}`,
+          simTimeSeconds: Math.round(state.elapsedScenarioSeconds),
+          titleAz: '🚁 Helikopter Su Dəstəyi',
+          messageAz: `${picked.length} fərqli cəbhəyə havadan su atıldı.`,
+          severity: 'INFO' as ScenarioEventSeverity,
+        },
+        ...state.eventLog,
+      ].slice(0, 40),
+    });
+    return true;
   },
 
   commitFirebreakSegment: (colA, rowA, colB, rowB) => {
@@ -622,6 +794,7 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
     );
     const nextWaterCd = Math.max(0, state.waterCooldownRemaining - dtSim);
     const nextFbCd = Math.max(0, state.firebreakCooldownRemaining - dtSim);
+    const nextHeliCd = Math.max(0, state.helicopterCooldownRemaining - dtSim);
 
     const activeBurning = metrics.activeBurningCount;
     const nextStabHold =
@@ -719,6 +892,8 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
         latestToast: nextToast,
         evaluation,
         firebreakHasAnchor: false,
+        guidedDemoActive: false,
+        guidedDemoMessageAz: null,
       });
       return;
     }
@@ -732,6 +907,7 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
       firebreakRemaining: Number(nextFirebreak.toFixed(1)),
       waterCooldownRemaining: nextWaterCd,
       firebreakCooldownRemaining: nextFbCd,
+      helicopterCooldownRemaining: nextHeliCd,
       elapsedScenarioSeconds: Number(nextElapsed.toFixed(1)),
       lastSyncedSimSeconds: simElapsed,
       stabilizeTimerSeconds: result.nextStabilizeTimerSeconds,
@@ -741,5 +917,88 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
       eventLog: mergedLogs,
       latestToast: nextToast,
     });
+
+    // Custom Per-Scenario Live Practical Demo Auto-Pilot
+    const after = get();
+    if (after.guidedDemoActive) {
+      const script = CUSTOM_LIVE_SCRIPTS[scenario.id];
+      const containmentNeed = isContainmentPending(scenario, after.objectives);
+
+      if (script && containmentNeed && after.guidedDemoSegmentIdx < script.firebreakSegments.length) {
+        const seg = script.firebreakSegments[after.guidedDemoSegmentIdx];
+        if (after.firebreakCooldownRemaining <= 0.05) {
+          const dug = after.commitFirebreakSegment(
+            seg.colA,
+            seg.rowA,
+            seg.colB,
+            seg.rowB
+          );
+          if (dug || after.lastToolFeedbackAz?.includes('artıq qazılmış')) {
+            set({ guidedDemoSegmentIdx: after.guidedDemoSegmentIdx + 1 });
+          }
+        }
+        set({
+          guidedDemoMessageAz: script.messages.diggingAz(seg.labelAz),
+        });
+      } else if (activeBurning > scenario.stabilizeMaxBurningCells) {
+        const waterPctAfter =
+          ((after.waterRemaining - scenario.resources.waterCostPerUse) /
+            Math.max(1, after.waterMax)) *
+          100;
+        const assetInImmediateDanger = Object.values(after.zoneTelemetry).some(
+          (z) =>
+            (z.type === 'PROTECTED' || z.type === 'CRITICAL') &&
+            z.minFireDistMeters <= 125
+        );
+        const minReserve = script?.minWaterReservePct ?? 0;
+        const canSpendWater =
+          minReserve <= 0 || waterPctAfter >= minReserve || assetInImmediateDanger;
+
+        if (script) {
+          // Call 3D Helicopter Aerial Water Support whenever ready during multi-cell fires
+          if (
+            after.helicopterCooldownRemaining <= 0.05 &&
+            activeBurning > 5
+          ) {
+            after.deployHelicopterDrop();
+          }
+
+          const target = pickPriorityBurningCell(
+            fireRuntimeState.burningCells,
+            script,
+            scenario.origins[0]?.col ?? 50,
+            scenario.origins[0]?.row ?? 50
+          );
+          if (canSpendWater && after.waterCooldownRemaining <= 0.05) {
+            const w = gridToWorldCenter(target.col, target.row);
+            const wy = sampleTerrainHeight(w.x, w.z);
+            set({ activeTool: 'WATER' });
+            after.deployWaterAtCell(target.col, target.row, w.x, wy, w.z);
+          }
+          set({
+            guidedDemoMessageAz: canSpendWater
+              ? script.messages.wateringAz(target.col, target.row, activeBurning)
+              : script.messages.conservingWaterAz(
+                  Math.round((after.waterRemaining / Math.max(1, after.waterMax)) * 100)
+                ),
+          });
+        } else {
+          if (after.waterCooldownRemaining <= 0.05) {
+            after.autoWaterFrontline();
+          }
+          set({
+            guidedDemoMessageAz:
+              'Canlı Praktiki Demo (2/3): [2] Küləyin önündəki alov cəbhəsinə su atılır...',
+          });
+        }
+      } else {
+        const holdSec = Math.floor(after.stabilizeTimerSeconds);
+        set({
+          guidedDemoMessageAz: script
+            ? script.messages.stabilizingAz(holdSec, scenario.stabilizeHoldSeconds)
+            : `Canlı Praktiki Demo (3/3): Alov nəzarətdədir — sabitləşmə gözlənilir (${holdSec}/${scenario.stabilizeHoldSeconds}s)...`,
+        });
+      }
+    }
   },
 }));

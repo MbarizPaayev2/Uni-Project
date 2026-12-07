@@ -15,6 +15,7 @@ import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
 import type { ScenarioDifficulty, ScenarioGrade } from '@/scenarios/types';
+import { ScenarioGuideModal } from './ScenarioGuideModal';
 import { ScenarioMinimap } from './ScenarioMinimap';
 
 const DIFFICULTY_META: Record<
@@ -79,8 +80,14 @@ export const ScenarioMissionOverlay: React.FC = () => {
   const eventLog = useScenarioStore((s) => s.eventLog);
   const latestToast = useScenarioStore((s) => s.latestToast);
   const evaluation = useScenarioStore((s) => s.evaluation);
+  const guidedDemoActive = useScenarioStore((s) => s.guidedDemoActive);
+  const guidedDemoMessageAz = useScenarioStore((s) => s.guidedDemoMessageAz);
+  const helicopterCooldown = useScenarioStore((s) => s.helicopterCooldownRemaining);
 
   const deployScenario = useScenarioStore((s) => s.deployScenario);
+  const startPracticalDemo = useScenarioStore((s) => s.startPracticalDemo);
+  const stopPracticalDemo = useScenarioStore((s) => s.stopPracticalDemo);
+  const deployHelicopterDrop = useScenarioStore((s) => s.deployHelicopterDrop);
   const setActiveTool = useScenarioStore((s) => s.setActiveTool);
   const cancelFirebreakAnchor = useScenarioStore((s) => s.cancelFirebreakAnchor);
   const pauseScenario = useScenarioStore((s) => s.pauseScenario);
@@ -99,6 +106,14 @@ export const ScenarioMissionOverlay: React.FC = () => {
 
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'objectives' | 'map'>('none');
   const [topDownView, setTopDownView] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  const openScenarioGuide = React.useCallback(() => {
+    if (phase === 'ACTIVE' || phase === 'OBJECTIVE_COMPLETED') {
+      pauseScenario();
+    }
+    setGuideOpen(true);
+  }, [phase, pauseScenario]);
 
   const toggleTopDownView = React.useCallback(() => {
     if (!scenario) return;
@@ -294,14 +309,25 @@ export const ScenarioMissionOverlay: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-forest-700/50">
-            <Button
-              variant="ghost"
-              size="md"
-              onClick={exitScenario}
-              data-testid="scenario-back-btn"
-            >
-              Ssenarilərə Qayıt
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="md"
+                onClick={exitScenario}
+                data-testid="scenario-back-btn"
+              >
+                Ssenarilərə Qayıt
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setGuideOpen(true)}
+                leftIcon={<CompassIcon className="w-3.5 h-3.5 text-amber-300" />}
+                data-testid="briefing-guide-btn"
+              >
+                Taktiki Bələdçi
+              </Button>
+            </div>
             <Button
               variant="primary"
               size="md"
@@ -312,6 +338,13 @@ export const ScenarioMissionOverlay: React.FC = () => {
             </Button>
           </div>
         </div>
+
+        <ScenarioGuideModal
+          open={guideOpen}
+          initialTab={scenario.id}
+          onClose={() => setGuideOpen(false)}
+          hideStartButton
+        />
       </div>
     );
   }
@@ -382,6 +415,30 @@ export const ScenarioMissionOverlay: React.FC = () => {
 
         {/* Action controls */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              guidedDemoActive ? stopPracticalDemo() : startPracticalDemo()
+            }
+            className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors ${
+              guidedDemoActive
+                ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100 font-semibold animate-pulse'
+                : 'border-sky-400/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+            }`}
+            title="Ssenarini 3D simulyasiyada addım-addım praktiki göstər"
+            data-testid="hud-live-demo-btn"
+          >
+            {guidedDemoActive ? '⏹ Demo Dayandır' : '▶ Canlı Demo'}
+          </button>
+          <button
+            type="button"
+            onClick={openScenarioGuide}
+            className="px-2 py-1 rounded text-[11px] font-mono border border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+            title="Bu ssenarinin addım-addım bələdçisini aç"
+            data-testid="hud-guide-btn"
+          >
+            Bələdçi
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -629,22 +686,42 @@ export const ScenarioMissionOverlay: React.FC = () => {
           {/* Live Contextual Step-by-Step Guide Banner */}
           <div
             data-testid="scenario-guide-banner"
-            className="pointer-events-auto px-3.5 py-1.5 rounded-full bg-amber-950/85 border border-amber-400/50 text-[11px] font-medium text-amber-100 shadow-md text-center max-w-[95vw]"
+            className={`pointer-events-auto px-3.5 py-1.5 rounded-full border text-[11px] font-medium shadow-md text-center max-w-[95vw] flex items-center gap-2 ${
+              guidedDemoActive
+                ? 'bg-emerald-950/90 border-emerald-400/70 text-emerald-100'
+                : 'bg-amber-950/85 border-amber-400/50 text-amber-100'
+            }`}
           >
-            {(() => {
-              const fbObj = objectives.find(
-                (o) =>
-                  o.id.toLowerCase().includes('firebreak') ||
-                  o.titleAz.toLowerCase().includes('zola')
-              );
-              if (fbObj && fbObj.status !== 'COMPLETED') {
-                return 'Bələdçi (1/3): Mavi dəhlizin 2 ucuna klikləyib zolaq çəkin — və ya "Dəhlizi Qaz (Demo)" düyməsini basın.';
-              }
-              if (metrics.activeBurningCount > 0) {
-                return 'Bələdçi (2/3): İndi Su Müdaxiləsi [2] ilə alova klikləyin — və ya "Cəbhəyə Su At (Demo)" basın.';
-              }
-              return 'Bələdçi (3/3): Əla! Yanğın sabitləşdirilir — qalibiyyət sayğacının bitməsini gözləyin.';
-            })()}
+            {guidedDemoActive ? (
+              <>
+                <span>
+                  {guidedDemoMessageAz ??
+                    'Canlı Praktiki Demo icra olunur...'}
+                </span>
+                <button
+                  type="button"
+                  onClick={stopPracticalDemo}
+                  className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-300/60 text-[10px] font-mono hover:bg-emerald-500/40 shrink-0"
+                >
+                  İdarəni Ələ Al
+                </button>
+              </>
+            ) : (
+              (() => {
+                const fbObj = objectives.find(
+                  (o) =>
+                    o.id.toLowerCase().includes('firebreak') ||
+                    o.titleAz.toLowerCase().includes('zola')
+                );
+                if (fbObj && fbObj.status !== 'COMPLETED') {
+                  return 'Bələdçi (1/3): Mavi dəhlizin 2 ucuna klikləyib zolaq çəkin — və ya "Dəhlizi Qaz (Demo)" düyməsini basın.';
+                }
+                if (metrics.activeBurningCount > 0) {
+                  return 'Bələdçi (2/3): İndi Su Müdaxiləsi [2] ilə alova klikləyin — və ya "Cəbhəyə Su At (Demo)" basın.';
+                }
+                return 'Bələdçi (3/3): Əla! Yanğın sabitləşdirilir — qalibiyyət sayğacının bitməsini gözləyin.';
+              })()
+            )}
           </div>
 
           {lastToolFeedbackAz && (
@@ -743,6 +820,22 @@ export const ScenarioMissionOverlay: React.FC = () => {
 
             {/* 1-Click Guided Demo / Assist Buttons */}
             <div className="flex items-center gap-1.5 border-l border-forest-700/60 pl-2">
+              <button
+                type="button"
+                onClick={deployHelicopterDrop}
+                disabled={helicopterCooldown > 0.05}
+                data-testid="heli-support-btn"
+                title="3D Rescue 112 Helikopteri ilə aktiv cəbhələrə havadan su bombası at"
+                className={`px-2.5 py-2 rounded text-[11px] font-mono border transition-colors ${
+                  helicopterCooldown > 0.05
+                    ? 'border-forest-700/60 bg-forest-950/60 text-text-muted cursor-not-allowed'
+                    : 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100 hover:bg-cyan-500/30 font-semibold'
+                }`}
+              >
+                {helicopterCooldown > 0.05
+                  ? `🚁 ${helicopterCooldown.toFixed(0)}s`
+                  : '🚁 Helikopter'}
+              </button>
               <button
                 type="button"
                 onClick={() => autoCarveContainmentCorridor()}
@@ -984,6 +1077,13 @@ export const ScenarioMissionOverlay: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ScenarioGuideModal
+        open={guideOpen}
+        initialTab={scenario.id}
+        onClose={() => setGuideOpen(false)}
+        hideStartButton
+      />
     </div>
   );
 };
