@@ -106,6 +106,12 @@ export default function HomePage() {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     if (isScenarioStage || isIntroPlaying) {
+      if (isIntroPlaying) {
+        // A reload restores the old scroll position; the film (and the landing
+        // it hands over to) must always start from the top of the page.
+        if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      }
       const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       return () => {
