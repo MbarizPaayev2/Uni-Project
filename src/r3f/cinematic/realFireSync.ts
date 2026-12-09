@@ -16,12 +16,12 @@ import { EMBER_LANDING_POS } from './timeline';
 export const CINEMATIC_SIM_SEED = 20261202;
 
 export const CINEMATIC_FIRE_PARAMS: SimulationParams = {
-  windSpeed: 30,
-  windDirection: 20, // NNE blow pushing fire uphill away from clearing into mountain pines
-  temperature: 36,
-  humidity: 20,
-  vegetationDensity: 'high',
-  fuelMoisture: 7,
+  windSpeed: 20,
+  windDirection: 340, // NNW blow pushing fire uphill away from BOTH picnic clearing and NE Mountain Station
+  temperature: 32,
+  humidity: 32,
+  vegetationDensity: 'medium',
+  fuelMoisture: 14,
   slopeAngle: 14,
   interventionLevel: 0,
 };
@@ -43,7 +43,8 @@ export function startLiveCinematicFire(): void {
     origins: [{ col: origin.col, row: origin.row, radiusCells: 1 }],
     autoStart: true,
   });
-  store.setTickRate(180);
+  // Match scrubRealSimulationToTime (~1.05 ticks/sec) so cinematic fire burns a realistic ~8-14 ha scar framed by living forest
+  store.setTickRate(950);
 }
 
 /**
@@ -85,12 +86,12 @@ export function scrubRealSimulationToTime(tSec: number): void {
     initRes.overlayChanges
   );
 
-  // Compute simulated ticks (0.5s sim per tick; ~2.8 ticks/real sec across [105.5..176.5s])
+  // Compute simulated ticks (0.5s sim per tick; ~1.05 ticks/real sec across [105.5..176.5s])
   const fireEnd = Math.min(176.5, tSec);
-  const totalTicks = Math.max(1, Math.min(240, Math.floor((fireEnd - 105.5) * 2.8)));
+  const totalTicks = Math.max(1, Math.min(90, Math.floor((fireEnd - 105.5) * 1.05)));
 
-  const heliDropTick = Math.floor((162.5 - 105.5) * 2.8);
-  const hoseStartTick = Math.floor((168.0 - 105.5) * 2.8);
+  const heliDropTick = Math.floor((162.5 - 105.5) * 1.05);
+  const hoseStartTick = Math.floor((168.0 - 105.5) * 1.05);
   let lastRes = initRes;
 
   for (let k = 1; k <= totalTicks; k++) {

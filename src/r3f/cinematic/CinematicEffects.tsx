@@ -9,18 +9,22 @@ import {
   ClampToEdgeWrapping,
   Color,
   DoubleSide,
+  Group,
   InstancedMesh,
   Matrix4,
   MeshBasicMaterial,
   PlaneGeometry,
-  PointLight,
   Quaternion,
   ShaderMaterial,
   SRGBColorSpace,
   Vector3,
 } from 'three';
-import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { compileObjectAsync } from '@/r3f/environment/asyncShaderCompile';
+import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
+import { scenePointLights } from '@/r3f/environment/ScenePointLightRig';
+import { sampleCoarseTerrainHeight, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import { getSmokeSpriteTexture } from '@/r3f/fire/fireTextures';
+import { useSimulationStore } from '@/store/simulationStore';
 
 function createFlameSpriteTexture(): CanvasTexture {
   const size = 128;
@@ -85,6 +89,28 @@ function createWaterStreakTexture(): CanvasTexture {
   return tex;
 }
 
+function createHoseJetTexture(): CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+  const grad = ctx.createRadialGradient(c, c, 2, c, c, c * 0.94);
+  grad.addColorStop(0, 'rgba(248, 252, 255, 0.95)');
+  grad.addColorStop(0.35, 'rgba(224, 242, 254, 0.72)');
+  grad.addColorStop(0.7, 'rgba(186, 230, 253, 0.28)');
+  grad.addColorStop(1, 'rgba(186, 230, 253, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(c, c, c * 0.95, 0, Math.PI * 2);
+  ctx.fill();
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createEmberSpriteTexture(): CanvasTexture {
   const size = 64;
   const canvas = document.createElement('canvas');
@@ -105,6 +131,7 @@ function createEmberSpriteTexture(): CanvasTexture {
 import {
   CAMPFIRE_POS,
   EMBER_LANDING_POS,
+  evaluateHelicopterPose,
   type CinematicStoryState,
 } from './timeline';
 
@@ -176,15 +203,18 @@ const SCORCH_FRAG = `
     float dist = length(p);
     float edge = n(vLocalXZ * 0.18 + vec2(4.1, 2.7)) * 0.35;
     float radiusMax = clamp(uCharAmount * 1.12, 0.0, 1.12);
-    float mask = 1.0 - smoothstep(radiusMax * 0.45, max(0.02, radiusMax + edge), dist);
+    vec2 edgeFade = 1.0 - smoothstep(vec2(19.0, 21.0), vec2(26.5, 28.5), abs(vLocalXZ));
+    float mask = (1.0 - smoothstep(radiusMax * 0.45, max(0.02, radiusMax + edge), dist)) * edgeFade.x * edgeFade.y;
     if (mask < 0.02 || uCharAmount < 0.02) discard;
 
-    float cracks = pow(1.0 - abs(n(vLocalXZ * 0.65) * 2.0 - 1.0), 4.0);
-    vec3 col = mix(vec3(0.05, 0.04, 0.035), vec3(0.14, 0.12, 0.11), n(vLocalXZ * 0.3) * 0.45);
-    float glow = cracks * uHotEmbers * (0.65 + 0.35 * sin(uTime * 5.0 + vLocalXZ.x));
+    float ciderA = n(vLocalXZ * 3.8);
+    float cinderB = n(vLocalXZ * 8.6 + vec2(3.7, -5.1));
+    float cinderSpecks = smoothstep(0.32, 0.78, ciderA * cinderB);
+    vec3 col = mix(vec3(0.04, 0.034, 0.03), vec3(0.14, 0.125, 0.115), n(vLocalXZ * 0.45) * 0.4);
+    float glow = cinderSpecks * uHotEmbers * (0.68 + 0.32 * sin(uTime * 5.0 + vLocalXZ.x));
     col += vec3(1.0, 0.34, 0.03) * glow * mask;
 
-    gl_FragColor = vec4(col, mask * 0.88);
+    gl_FragColor = vec4(col, mask * 0.66);
   }
 `;
 
@@ -203,13 +233,15 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   hoseOriginsRef,
   hoseTargetsRef,
 }) => {
-  const { camera } = useThree();
+  const { camera, gl, scene } = useThree();
+  const groupRef = useRef<Group | null>(null);
   const textures = useMemo(
     () => ({
       smokeTexture: getSmokeSpriteTexture(),
       flameTexture: createFlameSpriteTexture(),
       emberTexture: createEmberSpriteTexture(),
       waterStreakTexture: createWaterStreakTexture(),
+      hoseJetTexture: createHoseJetTexture(),
     }),
     []
   );
@@ -223,26 +255,27 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   const steamCloudsRef = useRef<InstancedMesh | null>(null);
   const hoseDropsRef = useRef<InstancedMesh | null>(null);
   const heroEmberRef = useRef<InstancedMesh | null>(null);
-  const campLightRef = useRef<PointLight | null>(null);
-  const fireLightRef = useRef<PointLight | null>(null);
 
   const unitPlaneGeo = useMemo(() => new PlaneGeometry(1, 1), []);
 
-  // Subdivided terrain-conforming scorch mat centered around wildfire hill (x:13, z:75)
+  const qualityPreset = useSimulationStore((s) => s.qualityPreset);
+  const terrainSegs = TERRAIN_SEGMENTS[qualityPreset];
+
+  // Subdivided coarse-terrain-conforming scorch mat centered around wildfire hill (x:13, z:75)
   const scorchGeo = useMemo(() => {
     const cx = 13.0;
     const cz = 75.5;
-    const g = new PlaneGeometry(36, 40, 30, 30);
+    const g = new PlaneGeometry(54, 58, 36, 36);
     g.rotateX(-Math.PI / 2);
     const pos = g.getAttribute('position') as BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
       const wx = cx + pos.getX(i);
       const wz = cz + pos.getZ(i);
-      pos.setY(i, sampleTerrainHeight(wx, wz) + 0.08);
+      pos.setY(i, sampleCoarseTerrainHeight(wx, wz, terrainSegs) + 0.10);
     }
     g.computeVertexNormals();
     return g;
-  }, []);
+  }, [terrainSegs]);
 
   const scorchMat = useMemo(
     () =>
@@ -251,6 +284,9 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         fragmentShader: SCORCH_FRAG,
         transparent: true,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
         uniforms: {
           uCharAmount: { value: 0 },
           uHotEmbers: { value: 0 },
@@ -310,6 +346,18 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     [textures]
   );
 
+  const hoseWaterMat = useMemo(
+    () =>
+      new MeshBasicMaterial({
+        map: textures.hoseJetTexture,
+        color: '#f0f9ff',
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+      }),
+    [textures]
+  );
+
   const steamMat = useMemo(
     () =>
       new MeshBasicMaterial({
@@ -326,36 +374,45 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   const dummyPos = useMemo(() => new Vector3(), []);
   const dummyQuat = useMemo(() => new Quaternion(), []);
   const rollQuat = useMemo(() => new Quaternion(), []);
+  const rotQuatScratch = useMemo(() => new Quaternion(), []);
   const rollAxis = useMemo(() => new Vector3(0, 0, 1), []);
   const dummyScale = useMemo(() => new Vector3(), []);
   const tmpColor = useMemo(() => new Color(), []);
 
   useEffect(() => {
     return () => {
-      unitPlaneGeo.dispose();
       scorchGeo.dispose();
+    };
+  }, [scorchGeo]);
+
+  useEffect(() => {
+    return () => {
+      unitPlaneGeo.dispose();
       scorchMat.dispose();
       flameMat.dispose();
       smokeMat.dispose();
       emberMat.dispose();
       waterMat.dispose();
+      hoseWaterMat.dispose();
       steamMat.dispose();
       textures.flameTexture.dispose();
       textures.emberTexture.dispose();
       textures.waterStreakTexture.dispose();
+      textures.hoseJetTexture.dispose();
     };
   }, [
     unitPlaneGeo,
-    scorchGeo,
     scorchMat,
     flameMat,
     smokeMat,
     emberMat,
     waterMat,
+    hoseWaterMat,
     steamMat,
     textures.flameTexture,
     textures.emberTexture,
     textures.waterStreakTexture,
+    textures.hoseJetTexture,
   ]);
 
   useFrame(({ clock }) => {
@@ -366,7 +423,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
 
     // 1. Update animated terrain scorch decal
     scorchMat.uniforms.uCharAmount.value = story.wildfireChar;
-    scorchMat.uniforms.uHotEmbers.value = Math.max(0.15, story.wildfireScale);
+    scorchMat.uniforms.uHotEmbers.value = story.wildfireScale;
     scorchMat.uniforms.uTime.value = waveT;
 
     // 2. Local Campfire flames & warm firelight
@@ -392,12 +449,12 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       cf.visible = cCount > 0;
       if (cCount > 0) cf.instanceMatrix.needsUpdate = true;
     }
-    if (campLightRef.current) {
-      campLightRef.current.intensity =
+    if (scenePointLights.campLight) {
+      scenePointLights.campLight.intensity =
         story.campfireLevel * (1.8 + Math.sin(waveT * 14) * 0.35);
     }
 
-    // 3. Escaping Wind-Blown Hero Ember (17.6s -> 19.3s)
+    // 3. Escaping Wind-Blown Hero Ember (crisp glowing coal + trailing spark, no giant blur orb)
     const he = heroEmberRef.current;
     if (he) {
       if (story.emberFlightT > 0 && story.emberFlightT < 1) {
@@ -409,11 +466,25 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           CAMPFIRE_POS[2] + (EMBER_LANDING_POS[2] - CAMPFIRE_POS[2]) * ft;
         const groundY = sampleTerrainHeight(wx, wz);
         const arc = Math.sin(ft * Math.PI) * 1.45;
-        dummyPos.set(wx, groundY + 0.25 + arc, wz);
-        dummyScale.set(0.38, 0.38, 1);
+        dummyPos.set(wx, groundY + 0.24 + arc, wz);
+        dummyScale.set(0.11, 0.085, 1);
         dummyMat.compose(dummyPos, dummyQuat, dummyScale);
         he.setMatrixAt(0, dummyMat);
-        he.count = 1;
+
+        const ftTrail = Math.max(0, ft - 0.035);
+        const tx =
+          CAMPFIRE_POS[0] + (EMBER_LANDING_POS[0] - CAMPFIRE_POS[0]) * ftTrail +
+          Math.sin(ftTrail * 9.0) * 0.35;
+        const tz =
+          CAMPFIRE_POS[2] + (EMBER_LANDING_POS[2] - CAMPFIRE_POS[2]) * ftTrail;
+        const tgY = sampleTerrainHeight(tx, tz);
+        const tArc = Math.sin(ftTrail * Math.PI) * 1.45;
+        dummyPos.set(tx, tgY + 0.22 + tArc, tz);
+        dummyScale.set(0.06, 0.05, 1);
+        dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+        he.setMatrixAt(1, dummyMat);
+
+        he.count = 2;
         he.visible = true;
         he.instanceMatrix.needsUpdate = true;
       } else {
@@ -487,8 +558,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       if (count > 0) ff.instanceMatrix.needsUpdate = true;
     }
 
-    if (fireLightRef.current) {
-      fireLightRef.current.intensity =
+    if (scenePointLights.fireLight) {
+      scenePointLights.fireLight.intensity =
         story.emberLanded
           ? story.wildfireScale * (22 + Math.sin(waveT * 11.3) * 4.5)
           : 0;
@@ -554,9 +625,9 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           const sc = (10.5 + cycle * 24.0) * smokeWeight * Math.max(0.28, fade);
           dummyPos.set(wx, wy, wz);
           rollQuat.setFromAxisAngle(rollAxis, i * 1.17 + waveT * (i % 2 === 0 ? 0.18 : -0.14));
-          const rotQ = dummyQuat.clone().multiply(rollQuat);
+          rotQuatScratch.copy(dummyQuat).multiply(rollQuat);
           dummyScale.set(sc * 1.15, sc * 0.92, 1);
-          dummyMat.compose(dummyPos, rotQ, dummyScale);
+          dummyMat.compose(dummyPos, rotQuatScratch, dummyScale);
           sm.setMatrixAt(count++, dummyMat);
         }
       }
@@ -592,30 +663,40 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       if (count > 0) em.instanceMatrix.needsUpdate = true;
     }
 
-    // 7. Volumetric Helicopter Water Deluge Cascade (Scene 06: 31.3s - 34.3s)
+    // 7. Volumetric Helicopter Water Deluge Cascade (ballistic drop from exact Bambi release valve + strict ground impact expiry)
+    void heliPosRef;
     const wd = waterDropsRef.current;
     if (wd) {
       let count = 0;
-      if (story.waterDropT > 0.02) {
-        const dropOrigin = heliPosRef.current;
-        const targetGroundY = sampleTerrainHeight(dropOrigin.x, dropOrigin.z);
-        const fallHeight = Math.max(8, dropOrigin.y - 5.5 - targetGroundY);
-
-        for (let i = 0; i < 180; i++) {
-          // Stagger release within [0..1] window
+      // Only emit during [162.0..167.2s] active drop & fall tail; strictly 0 outside so empty bucket leaves ZERO suspended water
+      if (t >= 162.0 && t <= 167.3) {
+        const dropDuration = 3.4;
+        for (let i = 0; i < 190; i++) {
           const particleSeed = (i * 0.6180339) % 1;
-          const localAge = (story.waterDropT * 1.8 - particleSeed * 0.85);
-          if (localAge <= 0 || localAge >= 1.0) continue;
+          const releaseT = 162.0 + particleSeed * dropDuration;
+          const age = t - releaseT;
+          if (age <= 0 || age >= 2.2) continue;
+
+          // Release position locked to helicopter Bambi valve at exact release timestamp (detached from later flight)
+          const relPose = evaluateHelicopterPose(releaseT);
+          const valveX = relPose.pos[0];
+          const valveY = relPose.pos[1] - 4.1;
+          const valveZ = relPose.pos[2];
 
           const ang = (i * 2.3999) % (Math.PI * 2);
-          const spread = (0.6 + localAge * 4.8) * Math.sqrt((i % 13) / 12);
-          const wx = dropOrigin.x + Math.cos(ang) * spread;
-          const wz = dropOrigin.z + Math.sin(ang) * spread;
-          const dropFrac = localAge * localAge; // gravity acceleration
-          const wy = dropOrigin.y - 5.5 - dropFrac * fallHeight;
+          const radial = Math.sqrt((i % 13) / 12);
+          const windDrift = age * story.windIntensity * 2.6;
+          const spread = (0.45 + age * 2.75) * radial;
+          const wx = valveX + Math.cos(ang) * spread + windDrift * 0.45;
+          const wz = valveZ + Math.sin(ang) * spread - windDrift * 0.55;
+          // Free-fall under gravity + initial dump acceleration (~16.5 m/s^2)
+          const wy = valveY - age * 2.5 - 0.5 * 14.5 * age * age;
+          const groundY = sampleTerrainHeight(wx, wz);
+          if (wy <= groundY + 0.35) continue;
 
-          const width = 1.6 + localAge * 3.4;
-          const stretch = 5.2 + localAge * 7.8;
+          const fallProgress = Math.min(1, age / 1.85);
+          const width = 1.45 + fallProgress * 3.1;
+          const stretch = 4.6 + fallProgress * 7.2;
           dummyPos.set(wx, wy, wz);
           dummyScale.set(width, stretch, 1);
           dummyMat.compose(dummyPos, dummyQuat, dummyScale);
@@ -664,15 +745,15 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         for (let hIdx = 0; hIdx < origins.length && hIdx < targets.length; hIdx++) {
           const orig = origins[hIdx];
           const tgt = targets[hIdx];
-          for (let p = 0; p < 36; p++) {
-            const s = ((waveT * 2.4 + p / 36 + hIdx * 0.31) % 1);
-            const wx = orig.x + (tgt.x - orig.x) * s + Math.sin(p * 3.1) * 0.35 * s;
-            const wz = orig.z + (tgt.z - orig.z) * s + Math.cos(p * 2.7) * 0.35 * s;
-            const arcLift = Math.sin(s * Math.PI) * 3.2;
+          for (let p = 0; p < 72; p++) {
+            const s = ((waveT * 2.4 + p / 72 + hIdx * 0.31) % 1);
+            const wx = orig.x + (tgt.x - orig.x) * s + Math.sin(p * 3.1) * 0.28 * s;
+            const wz = orig.z + (tgt.z - orig.z) * s + Math.cos(p * 2.7) * 0.28 * s;
+            const arcLift = Math.sin(s * Math.PI) * 2.8;
             const wy = orig.y + (tgt.y - orig.y) * s + arcLift;
-            const sc = (0.38 + s * 0.95) * story.hoseStreamLevel;
+            const sc = (0.14 + s * 0.72) * story.hoseStreamLevel;
             dummyPos.set(wx, wy, wz);
-            dummyScale.set(sc, sc * 0.85, 1);
+            dummyScale.set(sc, sc * 0.9, 1);
             dummyMat.compose(dummyPos, dummyQuat, dummyScale);
             hd.setMatrixAt(count++, dummyMat);
           }
@@ -685,32 +766,27 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     void tmpColor;
   });
 
+  useEffect(() => {
+    let cancelled = false;
+    const grp = groupRef.current;
+    if (!grp) return;
+    grp.visible = false;
+    void compileObjectAsync(gl, grp, camera, scene).then(() => {
+      if (!cancelled && groupRef.current) {
+        groupRef.current.visible = true;
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (scenePointLights.campLight) scenePointLights.campLight.intensity = 0;
+      if (scenePointLights.fireLight) scenePointLights.fireLight.intensity = 0;
+    };
+  }, [gl, camera, scene]);
+
   return (
-    <group name="cinematic-story-effects">
+    <group ref={groupRef} visible={false} name="cinematic-story-effects">
       {/* Terrain-hugging dynamic charred burn patch under expanding wildfire */}
       <mesh position={[13, 0, 75.5]} geometry={scorchGeo} material={scorchMat} />
-
-      {/* Warm lights illuminating campsite & pine canopy */}
-      <pointLight
-        ref={campLightRef}
-        position={[CAMPFIRE_POS[0], CAMPFIRE_POS[1] + 0.7, CAMPFIRE_POS[2]]}
-        color="#ff8a34"
-        distance={14}
-        decay={2}
-        intensity={2}
-      />
-      <pointLight
-        ref={fireLightRef}
-        position={[
-          WILDFIRE_CENTER_X,
-          sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) + 7,
-          WILDFIRE_CENTER_Z,
-        ]}
-        color="#ff5a16"
-        distance={85}
-        decay={1.8}
-        intensity={0}
-      />
 
       {/* Campfire flames */}
       <instancedMesh
@@ -771,7 +847,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       {/* Ground firefighter hose water streams */}
       <instancedMesh
         ref={hoseDropsRef}
-        args={[unitPlaneGeo, waterMat, 128]}
+        args={[unitPlaneGeo, hoseWaterMat, 240]}
         frustumCulled={false}
       />
     </group>

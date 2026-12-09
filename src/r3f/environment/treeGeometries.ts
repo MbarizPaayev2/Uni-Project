@@ -655,6 +655,38 @@ function buildYoungTree(seed: number, lod: 0 | 1 | 2): TreeLODPair {
 
 let cachedGeometries: Record<TreeArchetype, TreeArchetypeLODSet> | null = null;
 
+export function hasTreeArchetypeGeometriesCached(): boolean {
+  return cachedGeometries !== null;
+}
+
+function nextFrameYield(): Promise<void> {
+  if (typeof requestAnimationFrame === 'undefined') return Promise.resolve();
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+/**
+ * Builds the 5 botanical tree species × 3 LOD geometries incrementally
+ * (one species per animation frame) to prevent main-thread startup stalls.
+ */
+export async function buildTreeArchetypeGeometriesIncremental(): Promise<
+  Record<TreeArchetype, TreeArchetypeLODSet>
+> {
+  if (cachedGeometries) return cachedGeometries;
+
+  const tallPine = { lod0: buildTallPine(101, 0), lod1: buildTallPine(101, 1), lod2: buildTallPine(101, 2) };
+  await nextFrameYield();
+  const spruce = { lod0: buildSpruce(202, 0), lod1: buildSpruce(202, 1), lod2: buildSpruce(202, 2) };
+  await nextFrameYield();
+  const densePine = { lod0: buildDensePine(303, 0), lod1: buildDensePine(303, 1), lod2: buildDensePine(303, 2) };
+  await nextFrameYield();
+  const broadleaf = { lod0: buildBroadleaf(404, 0), lod1: buildBroadleaf(404, 1), lod2: buildBroadleaf(404, 2) };
+  await nextFrameYield();
+  const youngTree = { lod0: buildYoungTree(505, 0), lod1: buildYoungTree(505, 1), lod2: buildYoungTree(505, 2) };
+
+  cachedGeometries = { tallPine, spruce, densePine, broadleaf, youngTree };
+  return cachedGeometries;
+}
+
 export function getTreeArchetypeGeometries(): Record<
   TreeArchetype,
   TreeArchetypeLODSet

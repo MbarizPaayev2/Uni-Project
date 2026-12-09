@@ -4,7 +4,13 @@
 // and Three.js SkeletonUtils for safe multi-instance character cloning.
 // ============================================================
 
-import { Material, Mesh, Object3D } from 'three';
+import {
+  Material,
+  Mesh,
+  MeshPhysicalMaterial,
+  MeshStandardMaterial,
+  Object3D,
+} from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { clone as cloneSkinnedHierarchy } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -62,11 +68,27 @@ export function cloneIsolatedGLTF(gltf: GLTF, castShadow = true): Object3D {
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
 
+    if (mesh.geometry) {
+      mesh.geometry.userData.__sharedGltfGeometry = true;
+    }
+
     if (mesh.material) {
+      const upgradeMat = (m: Material): Material => {
+        const clonedMat = m.clone();
+        if (
+          clonedMat instanceof MeshStandardMaterial ||
+          clonedMat instanceof MeshPhysicalMaterial
+        ) {
+          clonedMat.flatShading = false;
+          clonedMat.envMapIntensity = Math.max(clonedMat.envMapIntensity ?? 1.0, 1.15);
+          clonedMat.needsUpdate = true;
+        }
+        return clonedMat;
+      };
       if (Array.isArray(mesh.material)) {
-        mesh.material = mesh.material.map((m) => m.clone());
+        mesh.material = mesh.material.map(upgradeMat);
       } else {
-        mesh.material = (mesh.material as Material).clone();
+        mesh.material = upgradeMat(mesh.material as Material);
       }
     }
   });

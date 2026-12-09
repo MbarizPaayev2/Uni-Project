@@ -13,6 +13,7 @@ import {
   SUV_PARKED_POS,
   type CinematicStoryState,
 } from './timeline';
+import { NARRATION_CUES, type NarrationCue } from './narrationScript';
 
 const AUDIO_FILES = {
   campfire: '/audio/campfire_crackling.ogg',
@@ -27,6 +28,8 @@ type AudioKey = keyof typeof AUDIO_FILES;
 export class CinematicAudioEngine {
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private duckGain: GainNode | null = null;
+  private narrationGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
 
   private windGain: GainNode | null = null;
@@ -52,6 +55,18 @@ export class CinematicAudioEngine {
   private loadedLoopsStarted = new Set<AudioKey>();
   private loadingStarted = false;
   private scheduledSources: AudioScheduledSourceNode[] = [];
+
+  private narrationBuffers = new Map<string, AudioBuffer>();
+  private narrationLoadingStarted = false;
+  private triggeredCueIds = new Set<string>();
+  private activeNarrationSource: AudioBufferSourceNode | null = null;
+  private activeNarrationCueId: string | null = null;
+  private activeNarrationNodes: AudioNode[] = [];
+  private activeSquelchSources: AudioScheduledSourceNode[] = [];
+  private noiseBuffer: AudioBuffer | null = null;
+  private lastTSec: number | null = null;
+  private wasMuted = true;
+  private allowMidCueResume = false;
 
   private disposed = false;
   private lastBirdTrigger = -10;
@@ -106,11 +121,27 @@ export class CinematicAudioEngine {
 
       const master = ctx.createGain();
       master.gain.value = 0.0;
-      comp.connect(master).connect(ctx.destination);
+      master.connect(ctx.destination);
+
+      // Background ducking bus sits between compressor and masterGain so
+      // ambient/music/fire/rotor beds smoothly dip during voice narration.
+      const duck = ctx.createGain();
+      duck.gain.value = 1.0;
+      comp.connect(duck).connect(master);
+
+      // Dedicated narration bus bypasses compressor so heavy fire/rotor
+      // dynamics never pump or squash vocal clarity.
+      const narrationGain = ctx.createGain();
+      narrationGain.gain.value = 1.08;
+      narrationGain.connect(master);
+
       this.compressor = comp;
+      this.duckGain = duck;
+      this.narrationGain = narrationGain;
       this.masterGain = master;
 
       const noiseBuf = this.createPinkNoiseBuffer(ctx, 3.0);
+      this.noiseBuffer = noiseBuf;
 
       // 1. Forest Wind Gust Layer
       const windSrc = ctx.createBufferSource();
@@ -282,6 +313,7 @@ export class CinematicAudioEngine {
       this.musicGain = musicGain;
 
       void this.preloadRealAudioBuffers();
+      void this.preloadNarrationBuffers();
 
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => {});
@@ -289,6 +321,218 @@ export class CinematicAudioEngine {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private async preloadNarrationBuffers(): Promise<void> {
+    if (this.narrationLoadingStarted || !this.ctx || this.disposed) return;
+    this.narrationLoadingStarted = true;
+    const ctx = this.ctx;
+
+    await Promise.all(
+      NARRATION_CUES.map(async (cue) => {
+        try {
+          const res = await fetch(cue.audioUrl);
+          if (!res.ok || this.disposed) return;
+          const ab = await res.arrayBuffer();
+          if (this.disposed) return;
+          const buf = await ctx.decodeAudioData(ab);
+          if (this.disposed) return;
+          this.narrationBuffers.set(cue.id, buf);
+        } catch {
+          // Non-fatal: subtitle captions remain visible even if a clip fails to fetch
+        }
+      })
+    );
+  }
+
+  public stopActiveNarration(): void {
+    if (this.activeNarrationSource) {
+      const src = this.activeNarrationSource;
+      this.activeNarrationSource = null;
+      this.activeNarrationCueId = null;
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {}
+    }
+    for (const s of this.activeSquelchSources) {
+      try {
+        s.stop();
+        s.disconnect();
+      } catch {}
+    }
+    this.activeSquelchSources = [];
+    for (const node of this.activeNarrationNodes) {
+      try {
+        node.disconnect();
+      } catch {}
+    }
+    this.activeNarrationNodes = [];
+
+    if (this.ctx && this.duckGain) {
+      this.duckGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.22);
+    }
+  }
+
+  public resetForSeek(tSec: number): void {
+    this.stopActiveNarration();
+    this.triggeredCueIds.clear();
+    for (const cue of NARRATION_CUES) {
+      if (cue.endSec <= tSec) {
+        this.triggeredCueIds.add(cue.id);
+      }
+    }
+    this.allowMidCueResume = true;
+  }
+
+  private scheduleDispatcherSquelch(
+    startTime: number,
+    durationSec: number,
+    isClosing: boolean,
+    destination: AudioNode
+  ): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+
+    const sqSrc = ctx.createBufferSource();
+    sqSrc.buffer = this.noiseBuffer;
+    sqSrc.loop = true;
+
+    const sqFilter = ctx.createBiquadFilter();
+    sqFilter.type = 'bandpass';
+    sqFilter.frequency.value = isClosing ? 2150 : 1850;
+    sqFilter.Q.value = 1.6;
+
+    const sqGain = ctx.createGain();
+    sqGain.gain.setValueAtTime(0.0001, startTime);
+    sqGain.gain.linearRampToValueAtTime(isClosing ? 0.052 : 0.036, startTime + 0.015);
+    sqGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
+
+    sqSrc.connect(sqFilter).connect(sqGain).connect(destination);
+    sqSrc.start(startTime);
+    sqSrc.stop(startTime + durationSec + 0.01);
+
+    this.activeSquelchSources.push(sqSrc);
+    this.activeNarrationNodes.push(sqSrc, sqFilter, sqGain);
+  }
+
+  private startNarrationCue(cue: NarrationCue, tSec: number): void {
+    if (!this.ctx || !this.narrationGain || this.disposed) return;
+    const buf = this.narrationBuffers.get(cue.id);
+    if (!buf) return;
+
+    const offset = Math.max(0, tSec - cue.startSec);
+    if (offset >= buf.duration - 0.25) {
+      this.triggeredCueIds.add(cue.id);
+      return;
+    }
+
+    this.stopActiveNarration();
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const remaining = Math.max(0.1, buf.duration - offset);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const cleanupNodes: AudioNode[] = [src];
+
+    if (cue.speaker === 'dispatcher') {
+      // Realistic VHF radio bandpass (380 Hz - 2800 Hz) + soft squelch tail
+      const hpf = ctx.createBiquadFilter();
+      hpf.type = 'highpass';
+      hpf.frequency.value = 380;
+      hpf.Q.value = 0.85;
+
+      const lpf = ctx.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.value = 2800;
+      lpf.Q.value = 0.9;
+
+      const midBoost = ctx.createBiquadFilter();
+      midBoost.type = 'peaking';
+      midBoost.frequency.value = 1450;
+      midBoost.Q.value = 1.1;
+      midBoost.gain.value = 3.2;
+
+      const radioGain = ctx.createGain();
+      radioGain.gain.value = 1.12;
+
+      src
+        .connect(hpf)
+        .connect(lpf)
+        .connect(midBoost)
+        .connect(radioGain)
+        .connect(this.narrationGain);
+      cleanupNodes.push(hpf, lpf, midBoost, radioGain);
+
+      if (offset < 0.2) {
+        this.scheduleDispatcherSquelch(now, 0.055, false, this.narrationGain);
+      }
+      this.scheduleDispatcherSquelch(
+        now + Math.max(0.05, remaining - 0.04),
+        0.15,
+        true,
+        this.narrationGain
+      );
+    } else {
+      src.connect(this.narrationGain);
+    }
+
+    this.activeNarrationSource = src;
+    this.activeNarrationCueId = cue.id;
+    this.activeNarrationNodes = cleanupNodes;
+    this.triggeredCueIds.add(cue.id);
+
+    this.duckGain?.gain.setTargetAtTime(0.48, now, 0.12);
+
+    src.onended = () => {
+      if (this.activeNarrationSource !== src) return;
+      this.activeNarrationSource = null;
+      this.activeNarrationCueId = null;
+      for (const n of this.activeNarrationNodes) {
+        try {
+          n.disconnect();
+        } catch {}
+      }
+      this.activeNarrationNodes = [];
+      this.activeSquelchSources = [];
+      if (this.ctx && this.duckGain && !this.disposed) {
+        this.duckGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.25);
+      }
+    };
+
+    src.start(now, offset);
+  }
+
+  private updateNarration(tSec: number): void {
+    if (!this.ctx || this.ctx.state !== 'running' || this.disposed) return;
+
+    const allowMid = this.allowMidCueResume;
+    this.allowMidCueResume = false;
+
+    for (const cue of NARRATION_CUES) {
+      if (this.triggeredCueIds.has(cue.id)) continue;
+
+      const inStartWindow = tSec >= cue.startSec && tSec <= cue.startSec + 1.2;
+      const inResumeWindow =
+        allowMid && tSec >= cue.startSec && tSec <= cue.endSec - 1.5;
+
+      if (inStartWindow || inResumeWindow) {
+        if (this.narrationBuffers.has(cue.id)) {
+          this.startNarrationCue(cue, tSec);
+        } else if (allowMid) {
+          // Keep resume eligibility while buffer finishes decoding
+          this.allowMidCueResume = true;
+        }
+        break;
+      }
+
+      if (tSec > cue.endSec - 1.5) {
+        this.triggeredCueIds.add(cue.id);
+      }
     }
   }
 
@@ -415,15 +659,48 @@ export class CinematicAudioEngine {
     volume: number
   ): void {
     if (this.disposed) return;
-    if (!muted && !this.ctx) {
+
+    // Detect timeline jumps (seek / scrub / replay) regardless of mute state
+    if (
+      this.lastTSec !== null &&
+      (tSec < this.lastTSec - 0.35 || tSec - this.lastTSec > 1.2)
+    ) {
+      this.resetForSeek(tSec);
+    }
+    this.lastTSec = tSec;
+
+    if (muted) {
+      if (!this.wasMuted) {
+        this.wasMuted = true;
+        if (this.activeNarrationCueId) {
+          // Allow resuming the interrupted cue if unmuted before its end window
+          this.triggeredCueIds.delete(this.activeNarrationCueId);
+        }
+        this.stopActiveNarration();
+      }
+      if (this.ctx && this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
+      }
+      return;
+    }
+
+    if (this.wasMuted) {
+      this.wasMuted = false;
+      this.allowMidCueResume = true;
+    }
+
+    if (!this.ctx) {
       this.ensureInitialized();
     }
     if (!this.ctx || !this.masterGain) return;
 
     const now = this.ctx.currentTime;
-    const targetMaster = muted ? 0 : Math.max(0, Math.min(1, volume)) * 0.82;
+    const targetMaster = Math.max(0, Math.min(1, volume)) * 0.82;
     this.masterGain.gain.setTargetAtTime(targetMaster, now, 0.08);
-    if (muted || targetMaster <= 0.001) return;
+    if (targetMaster <= 0.001) return;
+
+    // Drive synchronized documentary narration & radio dispatch
+    this.updateNarration(tSec);
 
     // Gentle morning birdsong in serene Acts 1–2 (and quiet return in Act 7 contrast)
     if ((story.sceneNumber <= 2 || story.sceneNumber === 7) && tSec - this.lastBirdTrigger > (story.sceneNumber === 7 ? 4.8 : 2.8)) {
@@ -553,6 +830,7 @@ export class CinematicAudioEngine {
 
   public dispose(): void {
     if (this.disposed) return;
+    this.stopActiveNarration();
     this.disposed = true;
     for (const s of this.scheduledSources) {
       try {
@@ -563,6 +841,9 @@ export class CinematicAudioEngine {
     this.scheduledSources = [];
     this.buffers = {};
     this.loadedLoopsStarted.clear();
+    this.narrationBuffers.clear();
+    this.triggeredCueIds.clear();
+    this.noiseBuffer = null;
     if (this.ctx) {
       try {
         void this.ctx.close();

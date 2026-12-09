@@ -16,7 +16,28 @@ import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
 } from '@/r3f/camera/cameraConstants';
-import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import {
+  STATION_POS,
+  STATION_YAW_RAD,
+  sampleTerrainHeight,
+} from '@/r3f/environment/terrainMath';
+
+export type HeliWaterState =
+  | 'staged_full'
+  | 'approaching_full'
+  | 'releasing'
+  | 'empty'
+  | 'returning_empty';
+
+export interface HelicopterPose {
+  visible: boolean;
+  pos: [number, number, number];
+  pitch: number;
+  yaw: number;
+  roll: number;
+  rotorRPMScale: number;
+  speedRatio: number;
+}
 
 export interface CameraKeyframe {
   time: number;
@@ -50,17 +71,22 @@ export interface CinematicStoryState {
   grassIgnitionActive: boolean;
   grassFireIntensity: number;
   // Act 5–7 Simulation & emergency response
+  stationDispatchActive: boolean;
   wildfireActive: boolean;
   wildfireScale: number;
   wildfireChar: number;
   heliActive: boolean;
   heliFlightT: number;
+  heliWaterState: HeliWaterState;
+  bucketFillLevel: number;
+  dumpValveOpen: number;
   waterDropT: number;
   suppressionSteam: number;
   truckArrivalT: number;
   truckDoorsOpenT: number;
   crewAdvanceT: number;
   crewInspectT: number;
+  crewBoardT: number;
   groundCrewsActive: boolean;
   hoseStreamLevel: number;
   // Act 1/8 Atmosphere & Fade to Black
@@ -102,6 +128,113 @@ export const EMBER_LANDING_POS: [number, number, number] = [
 export const WILDFIRE_CENTER_X = 14.0;
 export const WILDFIRE_CENTER_Z = 72.0;
 
+// Derived world center of Mountain Station 112 Helipad surface (local offset [9.5, 0.22, 2.0])
+const HELIPAD_LOCAL_X = 9.5;
+const HELIPAD_LOCAL_Z = 2.0;
+const ST_COS = Math.cos(STATION_YAW_RAD);
+const ST_SIN = Math.sin(STATION_YAW_RAD);
+const STATION_PAD_BASE_Y = sampleTerrainHeight(STATION_POS[0], STATION_POS[1]);
+export const STATION_HELIPAD_WORLD_POS: [number, number, number] = [
+  STATION_POS[0] + HELIPAD_LOCAL_X * ST_COS + HELIPAD_LOCAL_Z * ST_SIN,
+  STATION_PAD_BASE_Y + 0.22,
+  STATION_POS[1] - HELIPAD_LOCAL_X * ST_SIN + HELIPAD_LOCAL_Z * ST_COS,
+];
+// Helicopter landing skids rest 1.42 m below model origin
+export const HELI_PAD_ORIGIN_Y = STATION_HELIPAD_WORLD_POS[1] + 1.42;
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * Math.max(0, Math.min(1, t));
+}
+
+function lerpAngleRad(a: number, b: number, t: number): number {
+  const diff = Math.atan2(Math.sin(b - a), Math.cos(b - a));
+  return a + diff * Math.max(0, Math.min(1, t));
+}
+
+export function evaluateHelicopterPose(tSec: number): HelicopterPose {
+  const t = Math.max(0, Math.min(200.0, tSec));
+  const [padX, , padZ] = STATION_HELIPAD_WORLD_POS;
+  const parkedY = HELI_PAD_ORIGIN_Y;
+  const visible = t >= 144.0 && t <= 183.0;
+  const fireHoverX = 14.5;
+  const fireHoverZ = 75.0;
+  const approachYaw = Math.atan2(fireHoverX - padX, fireHoverZ - padZ);
+  const hoverStartYaw = -Math.PI * 0.55;
+  const hoverEndYaw = -Math.PI * 0.55 - 0.22;
+  const returnYaw = Math.atan2(padX - 11.5, padZ - 71.0);
+
+  if (t < 157.0) {
+    // Grounded on Mountain Radio Station 112 Helipad; spools up cleanly during 153..157s
+    const spoolT = smoothstep(153.2, 157.0, t);
+    const vib = spoolT > 0.15 ? Math.sin(t * 18) * 0.012 * spoolT : 0;
+    return {
+      visible,
+      pos: [padX, parkedY + vib, padZ],
+      pitch: 0,
+      yaw: approachYaw,
+      roll: 0,
+      rotorRPMScale: 0.06 + spoolT * 0.94,
+      speedRatio: 0,
+    };
+  }
+
+  if (t < 161.5) {
+    // Steep liftoff from Mountain Station 112 Helipad & banking valley transit to active fire
+    const u = Math.min(1, (t - 157.0) / 4.5);
+    const e = u * u * (3 - 2 * u);
+    const hx = lerpNum(padX, fireHoverX, e);
+    const hz = lerpNum(padZ, fireHoverZ, e);
+    const fireDropAlt = sampleTerrainHeight(fireHoverX, fireHoverZ) + 33.5;
+    const climbBump = Math.sin(u * Math.PI) * 8.5;
+    const hy = lerpNum(parkedY, fireDropAlt, e) + climbBump;
+    const turnIn = smoothstep(160.1, 161.5, t);
+    return {
+      visible,
+      pos: [hx, hy, hz],
+      pitch: lerpNum(0.13 * Math.sin(u * Math.PI), 0.025, turnIn),
+      yaw: lerpAngleRad(approachYaw, hoverStartYaw, turnIn),
+      roll: lerpNum(0.18 * Math.sin(u * Math.PI), 0.03, turnIn),
+      rotorRPMScale: 1.0,
+      speedRatio: Math.sin(u * Math.PI),
+    };
+  }
+
+  if (t < 167.0) {
+    // Hover sweep & Bambi Bucket water release over active firefront
+    const u = (t - 161.5) / 5.5;
+    const hx = fireHoverX - u * 3.0;
+    const hz = fireHoverZ - u * 4.0;
+    const hy = sampleTerrainHeight(hx, hz) + 33.5 + Math.sin(t * 2.2) * 0.35;
+    const turnOut = smoothstep(165.8, 167.0, t);
+    const hoverYaw = lerpNum(hoverStartYaw, hoverEndYaw, u);
+    return {
+      visible,
+      pos: [hx, hy, hz],
+      pitch: lerpNum(0.025, 0.09, turnOut),
+      yaw: lerpAngleRad(hoverYaw, returnYaw, turnOut),
+      roll: lerpNum(0.03, -0.06, turnOut),
+      rotorRPMScale: 1.0,
+      speedRatio: 0.18 + turnOut * 0.45,
+    };
+  }
+
+  // Depart empty back toward Mountain 112 Base crest
+  const u = Math.min(1, (t - 167.0) / 15.0);
+  const hx = lerpNum(11.5, padX, Math.min(1, u * 1.12));
+  const hz = lerpNum(71.0, padZ, Math.min(1, u * 1.12));
+  const baseAlt = sampleTerrainHeight(11.5, 71.0) + 34.0;
+  const hy = lerpNum(baseAlt, parkedY + 26.0, u) + Math.sin(u * Math.PI) * 16.0;
+  return {
+    visible,
+    pos: [hx, hy, hz],
+    pitch: 0.11 * (1 - u * 0.5),
+    yaw: returnYaw,
+    roll: -0.11 * Math.sin(u * Math.PI),
+    rotorRPMScale: 1.0,
+    speedRatio: 0.85,
+  };
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -116,23 +249,29 @@ function posRel(x: number, yAboveGround: number, z: number): [number, number, nu
 }
 
 export const CINEMATIC_CAMERA_KEYFRAMES: CameraKeyframe[] = [
-  // ACT 1 (0–24s): Aerial pine canopies -> shimmering forest pond -> descending to sunlit glade
+  // ACT 1 (0–24s): Aerial pine canopies -> shimmering woodland lake -> descending to sunlit glade
   { time: 0.0, pos: posRel(-42, 62, 205), target: posRel(6, 12, 92) },
-  { time: 10.0, pos: posRel(26, 28, 146), target: posRel(12, 3.0, 102) },
-  { time: 14.0, pos: posRel(10.5, 8.2, 113.5), target: posRel(15.2, 0.5, 102.0) },
-  { time: 18.0, pos: posRel(8.5, 4.8, 107.0), target: posRel(14.5, 0.6, 101.5) },
-  { time: 24.0, pos: posRel(-2, 5.2, 118), target: posRel(-12, 1.5, 112) },
+  { time: 10.0, pos: posRel(10.0, 26.0, 120.0), target: posRel(15.2, 1.0, 102.0) },
+  { time: 14.0, pos: posRel(8.8, 5.2, 111.2), target: posRel(15.5, 0.4, 102.0) },
+  { time: 18.0, pos: posRel(9.4, 3.1, 106.2), target: posRel(15.2, 0.5, 101.8) },
+  { time: 24.0, pos: posRel(-6.0, 4.4, 124.0), target: posRel(-22.0, 1.4, 140.0) },
 
   // ACT 2 (24–60s): SUV arrives on lane -> doors open -> unload gear -> BBQ & happy picnic
+  { time: 29.5, pos: posRel(1.8, 4.0, 117.5), target: posRel(-10.2, 1.35, 107.2) },
   { time: 33.0, pos: posRel(2.5, 3.5, 110), target: posRel(-8.8, 1.35, 103.5) },
-  { time: 43.0, pos: posRel(1.2, 2.8, 106.5), target: posRel(-5.2, 1.2, 101.2) },
+  { time: 42.5, pos: posRel(-1.2, 3.8, 111.5), target: posRel(0.4, 1.2, 98.8) },
+  { time: 45.5, pos: posRel(8.6, 2.8, 103.5), target: posRel(3.8, 1.15, 97.2) },
+  { time: 49.5, pos: posRel(5.8, 3.0, 106.5), target: posRel(11.6, 1.0, 100.8) },
   { time: 52.0, pos: posRel(11.6, 2.6, 102.8), target: posRel(4.0, 1.15, 97.4) },
   { time: 60.0, pos: posRel(9.4, 2.4, 101.6), target: posRel(3.2, 1.05, 98.0) },
 
-  // ACT 3 (60–92s): Full cleanup -> SUV tailgate/doors close -> follow car departing -> return to embers
+  // ACT 3 (60–92s): Full cleanup -> SUV K-turn reverse & drive-off -> return to embers
   { time: 68.0, pos: posRel(8.8, 2.9, 104.2), target: posRel(2.6, 1.0, 98.2) },
-  { time: 75.0, pos: posRel(0.8, 3.3, 106.5), target: posRel(-8.8, 1.35, 103.5) },
-  { time: 83.5, pos: posRel(-11.0, 4.2, 110.0), target: posRel(-22.0, 1.3, 142.0) },
+  { time: 75.0, pos: posRel(1.2, 3.4, 107.2), target: posRel(-8.8, 1.35, 103.5) },
+  { time: 78.2, pos: posRel(2.2, 4.2, 118.5), target: posRel(-7.4, 1.3, 108.5) },
+  { time: 80.5, pos: posRel(-1.0, 4.4, 121.0), target: posRel(-9.2, 1.35, 112.5) },
+  { time: 82.5, pos: posRel(-3.5, 4.4, 116.5), target: posRel(-14.5, 1.35, 120.0) },
+  { time: 85.5, pos: posRel(-5.5, 4.8, 122.0), target: posRel(-22.5, 1.3, 144.0) },
   { time: 92.0, pos: posRel(7.6, 2.5, 101.5), target: posRel(5.8, 0.75, 96.2) },
 
   // ACT 4 (92–114s): Push onto glowing BBQ/embers -> wind ember arcs to dry grass -> smoke -> flames
@@ -142,18 +281,32 @@ export const CINEMATIC_CAMERA_KEYFRAMES: CameraKeyframe[] = [
   { time: 114.0, pos: posRel(15.2, 4.2, 95.5), target: posRel(10.5, 1.8, 84.0) },
 
   // ACT 5 (114–144s): Escaping wildfire uphill -> dramatic smoke column -> wide mountain firefront aerial
-  { time: 123.0, pos: posRel(19.5, 9.5, 98.0), target: posRel(12.5, 4.0, 78.0) },
-  { time: 133.5, pos: posRel(28.0, 38.0, 114.0), target: posRel(14.5, 10.0, 72.0) },
+  { time: 123.0, pos: posRel(2.5, 11.5, 102.0), target: posRel(12.5, 4.2, 77.5) },
+  { time: 133.5, pos: posRel(16.0, 38.0, 118.0), target: posRel(13.5, 8.0, 73.0) },
   { time: 144.0, pos: posRel(-16.0, 40.0, 128.0), target: posRel(12.0, 8.0, 74.0) },
 
-  // ACT 6 (144–176s): Fire Engine convoy arrival -> cab doors open -> Helicopter drop -> Ground hoses
+  // ACT 6 (144–176s): Fire Engine convoy -> Mountain Radio Station & 112 Helipad Liftoff -> Water Drop -> Empty Departure -> Ground Hoses
   { time: 152.5, pos: posRel(-3.5, 3.2, 114.0), target: posRel(-11.2, 1.5, 103.5) },
-  { time: 160.0, pos: posRel(-2.2, 3.6, 106.5), target: posRel(-8.8, 1.4, 98.5) },
-  { time: 166.0, pos: posRel(20.0, 44.0, 106.0), target: posRel(12.5, 22.0, 74.0) },
-  { time: 175.5, pos: posRel(-16.5, 4.8, 124.0), target: posRel(-2.5, 2.5, 88.0) },
+  {
+    time: 155.4,
+    pos: [STATION_POS[0] + 28.5, STATION_PAD_BASE_Y + 19.5, STATION_POS[1] + 28.5],
+    target: [STATION_POS[0] - 1.0, STATION_PAD_BASE_Y + 8.5, STATION_POS[1] + 0.5],
+  },
+  {
+    time: 158.6,
+    pos: [STATION_POS[0] + 29.0, STATION_PAD_BASE_Y + 21.0, STATION_POS[1] + 32.0],
+    target: [STATION_POS[0] - 6.0, STATION_PAD_BASE_Y + 14.5, STATION_POS[1] + 8.0],
+  },
+  { time: 161.0, pos: posRel(26.0, 42.0, 106.0), target: [21.0, 44.5, 69.0] },
+  { time: 162.5, pos: posRel(22.5, 39.5, 102.0), target: posRel(13.2, 27.5, 73.5) },
+  { time: 165.4, pos: posRel(21.0, 41.0, 101.0), target: posRel(12.2, 25.0, 72.5) },
+  { time: 167.8, pos: [24.0, 43.5, 84.0], target: [15.5, 38.5, 66.0] },
+  { time: 171.0, pos: posRel(-4.2, 3.5, 101.8), target: posRel(5.2, 1.7, 86.0) },
+  { time: 175.5, pos: posRel(-2.5, 3.8, 100.5), target: posRel(7.0, 1.8, 84.0) },
 
-  // ACT 7 (176–190s): Firefighters inspect burnt ground -> slow aerial contrast reveal (charred vs green)
+  // ACT 7 (176–190s): Firefighters inspect burnt ground -> slow aerial contrast reveal (burned scar vs living forest)
   { time: 181.5, pos: posRel(4.5, 3.4, 94.0), target: posRel(10.0, 1.4, 78.0) },
+  { time: 188.5, pos: posRel(-18.0, 48.0, 128.0), target: posRel(16.0, 9.0, 62.0) },
   { time: 190.0, pos: posRel(-22.0, 46.0, 146.0), target: posRel(8.0, 12.0, 56.0) },
 
   // ACT 8 (190–200s): Slow serene pull to platform hero angle beneath fade to black & final message
@@ -256,32 +409,32 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
   const carArrivalT = smoothstep(24.0, 33.2, t);
   const carDepartureT = smoothstep(76.0, 86.0, t);
 
-  const openArrive = smoothstep(33.4, 35.4, t) * (1 - smoothstep(43.5, 45.8, t));
-  const openPack = smoothstep(64.5, 66.8, t) * (1 - smoothstep(74.8, 76.0, t));
+  const openArrive = smoothstep(33.3, 34.6, t) * (1 - smoothstep(43.5, 45.5, t));
+  const openPack = smoothstep(64.5, 66.5, t) * (1 - smoothstep(74.5, 75.7, t));
   const suvDoorsOpenT = Math.max(openArrive, openPack);
   const suvTailgateOpenT = Math.max(
-    smoothstep(33.4, 35.5, t) * (1 - smoothstep(43.2, 45.4, t)),
-    smoothstep(65.0, 67.2, t) * (1 - smoothstep(74.6, 75.8, t))
+    smoothstep(33.3, 34.7, t) * (1 - smoothstep(43.2, 45.2, t)),
+    smoothstep(65.0, 67.0, t) * (1 - smoothstep(74.4, 75.6, t))
   );
 
   const setupStageT = smoothstep(35.0, 45.0, t);
-  const bbqActiveT = smoothstep(44.5, 48.0, t) * (1 - smoothstep(66.0, 68.0, t));
+  const bbqActiveT = smoothstep(45.2, 48.2, t) * (1 - smoothstep(66.0, 68.0, t));
 
-  const familyVisible = t >= 34.0 && t <= 76.2;
+  const familyVisible = t >= 34.4 && t <= 74.5;
   const familyAlpha =
-    smoothstep(34.0, 35.2, t) * (1 - smoothstep(74.8, 75.6, t));
+    smoothstep(34.4, 35.1, t) * (1 - smoothstep(73.8, 74.4, t));
 
-  const cleanupStageT = smoothstep(60.0, 72.0, t);
-  const blanketFoldT = smoothstep(68.5, 72.2, t);
-  const familyDepartureT = smoothstep(69.5, 75.2, t);
+  const cleanupStageT = smoothstep(60.0, 71.5, t);
+  const blanketFoldT = smoothstep(68.2, 71.2, t);
+  const familyDepartureT = smoothstep(69.5, 74.2, t);
 
   const windIntensity =
     mixNum(0.18, 0.94, smoothstep(92.0, 108.0, t)) *
     mixNum(1.0, 0.45, smoothstep(172.0, 192.0, t));
 
-  // Coals ignite during Act 2 setup & stay actively smoldering/burning after family departs!
+  // Coals ignite right after Father arrives at the grill/campfire (t = 45.2s) & stay smoldering!
   const campfireLevel =
-    smoothstep(43.0, 47.0, t) *
+    smoothstep(45.2, 48.2, t) *
     mixNum(1.0, 0.78, smoothstep(62.0, 92.0, t)) *
     mixNum(1.0, 0.16, smoothstep(138.0, 178.0, t));
 
@@ -309,21 +462,37 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
   );
   const wildfireChar = emberLanded ? smoothstep(104.0, 140.0, t) : 0;
 
-  // Act 6 Helicopter & Ground Crew Response
-  const heliActive = t >= 157.0 && t <= 182.0;
+  // Act 6 Mountain Station Dispatch, Helicopter Water State Machine & Ground Crew Response
+  const stationDispatchActive = t >= 150.0 && t <= 165.0;
+  const heliActive = t >= 144.0 && t <= 183.0;
   const heliFlightT = Math.max(0, Math.min(1, (t - 157.0) / 25.0));
-  const waterDropT = t >= 162.0 && t <= 166.5 ? (t - 162.0) / 4.5 : 0;
+  const waterDropT = t >= 162.0 && t <= 165.6 ? (t - 162.0) / 3.6 : 0;
+  const bucketFillLevel =
+    t < 162.0 ? 1.0 : t < 165.6 ? Math.max(0, 1.0 - (t - 162.0) / 3.6) : 0.0;
+  const dumpValveOpen =
+    t >= 162.0 && t <= 165.8 ? Math.sin(((t - 162.0) / 3.8) * Math.PI) : 0.0;
+  const heliWaterState: HeliWaterState =
+    t < 157.0
+      ? 'staged_full'
+      : t < 162.0
+      ? 'approaching_full'
+      : t < 165.6
+      ? 'releasing'
+      : t < 167.2
+      ? 'empty'
+      : 'returning_empty';
   const suppressionSteam = Math.max(
-    t >= 162.5 && t <= 168.5 ? Math.sin(((t - 162.5) / 6.0) * Math.PI) : 0,
+    t >= 162.5 && t <= 169.0 ? Math.sin(((t - 162.5) / 6.5) * Math.PI) : 0,
     t >= 169.0 && t <= 176.5 ? Math.sin(((t - 169.0) / 7.5) * Math.PI) * 0.72 : 0
   );
 
   const truckArrivalT = smoothstep(144.0, 153.0, t);
   const truckDoorsOpenT =
-    smoothstep(153.2, 155.4, t) * (1 - smoothstep(184.0, 188.0, t));
+    smoothstep(153.2, 155.2, t) * (1 - smoothstep(188.0, 189.8, t));
   const crewAdvanceT = smoothstep(154.5, 161.0, t);
-  const crewInspectT = smoothstep(176.0, 184.0, t);
-  const groundCrewsActive = t >= 154.0 && t < 194.0;
+  const crewInspectT = smoothstep(176.0, 183.0, t);
+  const crewBoardT = smoothstep(183.5, 187.8, t);
+  const groundCrewsActive = t >= 154.2 && t < 188.0;
   const hoseStreamLevel =
     t >= 167.5 && t <= 176.0
       ? smoothstep(167.5, 169.0, t) * (1 - smoothstep(174.5, 176.0, t))
@@ -364,16 +533,21 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
     grassIgnitionActive,
     grassFireIntensity,
     wildfireActive,
+    stationDispatchActive,
     wildfireScale,
     wildfireChar,
     heliActive,
     heliFlightT,
+    heliWaterState,
+    bucketFillLevel,
+    dumpValveOpen,
     waterDropT,
     suppressionSteam,
     truckArrivalT,
     truckDoorsOpenT,
     crewAdvanceT,
     crewInspectT,
+    crewBoardT,
     groundCrewsActive,
     hoseStreamLevel,
     godRaysOpacity,

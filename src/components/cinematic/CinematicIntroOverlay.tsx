@@ -5,7 +5,9 @@ import {
   CINEMATIC_TOTAL_DURATION,
   useCinematicStore,
 } from '@/store/cinematicStore';
+import { useForestInitStore } from '@/store/forestInitStore';
 import { evaluateCinematicStory } from '@/r3f/cinematic/timeline';
+import { getActiveNarrationCue } from '@/r3f/cinematic/narrationScript';
 
 const SCENE_CHAPTERS: Record<
   number,
@@ -29,6 +31,11 @@ export const CinematicIntroOverlay: React.FC = () => {
   const skipIntro = useCinematicStore((s) => s.skipIntro);
   const toggleMute = useCinematicStore((s) => s.toggleMute);
   const setVolume = useCinematicStore((s) => s.setVolume);
+  const forestPhase = useForestInitStore((s) => s.phase);
+  const forestProgress = useForestInitStore((s) => s.progressPct);
+  const forestStage = useForestInitStore((s) => s.stageLabelAz);
+  const forestError = useForestInitStore((s) => s.error);
+  const retryForest = useForestInitStore((s) => s.retry);
 
   // Support deterministic scrub inspection via custom event during active playback
   useEffect(() => {
@@ -64,6 +71,8 @@ export const CinematicIntroOverlay: React.FC = () => {
   if (status !== 'PLAYING') return null;
 
   const story = evaluateCinematicStory(elapsedSec);
+  const activeCue = getActiveNarrationCue(elapsedSec);
+  const showNarrationCaption = Boolean(activeCue) && story.fadeToBlackT < 0.72;
   const chapter = SCENE_CHAPTERS[story.sceneNumber];
   const progressPct = Math.min(
     100,
@@ -117,9 +126,45 @@ export const CinematicIntroOverlay: React.FC = () => {
         </span>
       </div>
 
-      {/* Act 1 Title Card OR Act 8 Editorial Closing Message */}
-      <div className="relative z-10 flex-1 flex items-center justify-center px-6 text-center">
-        {story.titleOpacity > 0.02 && (
+      {/* Act 1 Title Card OR Non-Blocking Forest Readiness Pill OR Act 8 Closing Message */}
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 text-center gap-4">
+        {forestPhase !== 'ready' && (
+          <div
+            data-testid="forest-loading-pill"
+            className="pointer-events-auto rounded-card border border-forest-600/70 bg-[rgba(10,26,13,0.88)] backdrop-blur-md px-5 py-3 shadow-hud-panel max-w-sm w-full space-y-2"
+          >
+            <div className="flex items-center justify-between text-[11px] font-mono">
+              <span className="text-emerald-300 font-semibold">
+                {forestPhase === 'error' ? 'Yükləmə xətası' : forestStage}
+              </span>
+              <span className="text-text-secondary tabular-nums">{forestProgress}%</span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-forest-950 overflow-hidden">
+              <div
+                className={`h-full transition-[width] duration-150 ${
+                  forestPhase === 'error' ? 'bg-red-500' : 'bg-emerald-400'
+                }`}
+                style={{ width: `${forestProgress}%` }}
+              />
+            </div>
+            {forestPhase === 'error' && (
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-[10px] font-mono text-red-300 truncate">
+                  {forestError ?? 'Bilinməyən xəta'}
+                </span>
+                <button
+                  type="button"
+                  onClick={retryForest}
+                  className="px-2.5 py-1 rounded text-[10px] font-mono bg-fire-600 text-white hover:bg-fire-500 shrink-0"
+                >
+                  Yenidən cəhd et
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {forestPhase === 'ready' && story.titleOpacity > 0.02 && (
           <div
             style={{ opacity: story.titleOpacity }}
             className="space-y-2 drop-shadow-[0_6px_30px_rgba(0,0,0,0.9)]"
@@ -179,6 +224,29 @@ export const CinematicIntroOverlay: React.FC = () => {
             'linear-gradient(to top, rgba(7,15,9,0.58) 0%, transparent 100%)',
         }}
       >
+        {showNarrationCaption && activeCue && (
+          <div className="px-4 sm:px-8 pb-2 flex justify-center">
+            <div
+              data-testid="cinematic-narration-caption"
+              className={`max-w-2xl rounded-2xl px-5 py-3 text-center backdrop-blur-md shadow-hud-panel border transition-all duration-300 ${
+                activeCue.speaker === 'dispatcher'
+                  ? 'bg-[rgba(18,16,8,0.84)] border-amber-400/55'
+                  : 'bg-[rgba(7,16,10,0.80)] border-forest-500/55'
+              }`}
+            >
+              {activeCue.speaker === 'dispatcher' && (
+                <div className="mb-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[10px] font-mono uppercase tracking-[0.18em] text-amber-300">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                  <span>RADİO 112 · DAĞ MƏNTƏQƏSİ</span>
+                </div>
+              )}
+              <p className="text-sm sm:text-base font-medium leading-relaxed text-white/95 tracking-wide">
+                {activeCue.textAz}
+              </p>
+            </div>
+          </div>
+        )}
+
         <div className="px-4 sm:px-8 pb-4 pt-6 flex flex-wrap items-center justify-end gap-2.5 pointer-events-auto">
           <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-mono bg-[rgba(10,26,13,0.75)] border border-forest-600/60 text-text-secondary backdrop-blur-sm">
             <span className="sr-only">Səs səviyyəsi</span>

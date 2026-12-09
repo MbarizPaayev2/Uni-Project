@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Html, Line } from '@react-three/drei';
 import {
-  BoxGeometry,
+  CylinderGeometry,
   DoubleSide,
   Group,
   InstancedMesh,
@@ -218,10 +218,31 @@ export const ScenarioVisuals3D: React.FC = () => {
 
   const smokeTexture = useMemo(() => getSmokeSpriteTexture(), []);
   const mistBillboardGeo = useMemo(() => new PlaneGeometry(1, 1), []);
-  const trenchGeo = useMemo(
-    () => new BoxGeometry(CELL_SIZE_METERS * 0.92, 0.85, CELL_SIZE_METERS * 0.92),
-    []
-  );
+  // Sculpted organic bulldozed earth berm (replaces boxy cube geometry)
+  const trenchGeo = useMemo(() => {
+    const geo = new CylinderGeometry(
+      CELL_SIZE_METERS * 0.36,
+      CELL_SIZE_METERS * 0.56,
+      1.15,
+      14,
+      3
+    );
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const ang = Math.atan2(z, x);
+      const ripple = 1 + Math.sin(ang * 3 + y * 2.1) * 0.1 + Math.cos(ang * 5) * 0.06;
+      pos.setX(i, x * ripple);
+      pos.setZ(i, z * ripple);
+      if (y > 0) {
+        pos.setY(i, y + Math.sin(ang * 4) * 0.16);
+      }
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }, []);
   const trenchMat = useMemo(
     () =>
       new MeshStandardMaterial({

@@ -11,6 +11,7 @@ import {
   CanvasTexture,
   CatmullRomCurve3,
   Color,
+  ConeGeometry,
   CylinderGeometry,
   DodecahedronGeometry,
   DoubleSide,
@@ -22,11 +23,10 @@ import {
   PlaneGeometry,
   RepeatWrapping,
   Shape,
-  SphereGeometry,
   Vector3,
 } from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { sampleCoarseTerrainHeight, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import { cloneIsolatedGLTF, loadCinematicGLTF } from './assetLoader';
 
 function createCheckeredBlanketTexture(): CanvasTexture {
@@ -74,7 +74,7 @@ function normalizePropToWidth(obj: Object3D, targetWidthMeters: number): void {
   obj.position.set(-c.x, -b2.min.y, -c.z);
 }
 
-export function buildDirtRoadGeometry(): BufferGeometry {
+export function buildDirtRoadGeometry(terrainSegs = 180): BufferGeometry {
   const spinePts = [
     new Vector3(-34, 0, 178),
     new Vector3(-24, 0, 146),
@@ -90,9 +90,9 @@ export function buildDirtRoadGeometry(): BufferGeometry {
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const rutCol = new Color('#584836');
-  const crownCol = new Color('#716049');
-  const edgeCol = new Color('#626342');
+  const rutCol = new Color('#6b563d');
+  const crownCol = new Color('#9c8666');
+  const edgeCol = new Color('#555b3b');
   const tmp = new Color();
 
   const colsPerRow = 5;
@@ -107,12 +107,14 @@ export function buildDirtRoadGeometry(): BufferGeometry {
       const u = (j / (colsPerRow - 1)) * 2 - 1;
       const wx = p.x + normalX * halfW * u;
       const wz = p.z + normalZ * halfW * u;
-      const crownHeight = Math.abs(u) > 0.85 ? 0.02 : 0.34 - Math.abs(u) * 0.1;
-      const wy = sampleTerrainHeight(wx, wz) + crownHeight;
+      const isRut = Math.abs(Math.abs(u) - 0.5) < 0.15;
+      const crownHeight =
+        Math.abs(u) > 0.85 ? -0.05 : isRut ? 0.05 : 0.08 - Math.abs(u) * 0.02;
+      const wy = sampleCoarseTerrainHeight(wx, wz, terrainSegs) + crownHeight;
       positions.push(wx, wy, wz);
 
       if (Math.abs(u) > 0.85) tmp.copy(edgeCol);
-      else if (Math.abs(Math.abs(u) - 0.5) < 0.15) tmp.copy(rutCol);
+      else if (isRut) tmp.copy(rutCol);
       else tmp.copy(crownCol);
 
       colors.push(tmp.r, tmp.g, tmp.b);
@@ -125,7 +127,7 @@ export function buildDirtRoadGeometry(): BufferGeometry {
       const b = a + 1;
       const c = a + colsPerRow;
       const d = c + 1;
-      indices.push(a, c, b, b, c, d);
+      indices.push(a, b, c, b, d, c);
     }
   }
 
@@ -155,6 +157,7 @@ export interface CampSiteAssembly {
   coolerLidPivot: Object3D | null;
   backpackGroup: Group;
   backpackSmallGroup: Group;
+  grillGroup: Group;
   meatGroup: Group;
   bbqLidPivot: Object3D | null;
   bbqCoalMat: MeshStandardMaterial;
@@ -345,24 +348,36 @@ export async function buildCampSiteAssembly(
   }
   root.add(grillGroup);
 
-  // ── 4. Stone-Ringed Campfire Pit (Forgotten embers beside BBQ) ─────────
+  // ── 4. Stone-Ringed Campfire Pit (Dark fire-blackened stones + flush charcoal ash bed) ─
   const cfY = sampleTerrainHeight(campfireX, campfireZ);
-  const stoneMat = new MeshStandardMaterial({ color: '#6b706a', roughness: 0.92 });
-  const ashMat = new MeshStandardMaterial({ color: '#29221d', roughness: 0.96 });
+  const stoneMat = new MeshStandardMaterial({ color: '#484c48', roughness: 0.94, metalness: 0.05 });
+  const ashMat = new MeshStandardMaterial({ color: '#1c1815', roughness: 0.98 });
 
-  const ashPan = new Mesh(new CylinderGeometry(0.56, 0.62, 0.06, 14), ashMat);
-  ashPan.position.set(campfireX, cfY + 0.03, campfireZ);
+  const ashPan = new Mesh(new CylinderGeometry(0.56, 0.64, 0.04, 16), ashMat);
+  ashPan.position.set(campfireX, cfY + 0.015, campfireZ);
   root.add(ashPan);
 
-  for (let i = 0; i < 9; i++) {
-    const ang = (i / 9) * Math.PI * 2 + 0.2;
-    const sx = campfireX + Math.cos(ang) * 0.68;
-    const sz = campfireZ + Math.sin(ang) * 0.68;
+  const fireStoneGeo = new DodecahedronGeometry(0.15, 1);
+  const fsPos = fireStoneGeo.attributes.position;
+  for (let vi = 0; vi < fsPos.count; vi++) {
+    const vx = fsPos.getX(vi);
+    const vy = fsPos.getY(vi);
+    const vz = fsPos.getZ(vi);
+    const chip = 1.0 + Math.sin(vx * 9.1 + vy * 6.3) * 0.14 + Math.cos(vz * 8.2) * 0.1;
+    fsPos.setXYZ(vi, vx * chip, vy * chip * (vy < 0 ? 0.65 : 1.0), vz * chip);
+  }
+  fireStoneGeo.computeVertexNormals();
+
+  for (let i = 0; i < 11; i++) {
+    const ang = (i / 11) * Math.PI * 2 + Math.sin(i * 1.9) * 0.12;
+    const rad = 0.64 + (i % 3) * 0.045;
+    const sx = campfireX + Math.cos(ang) * rad;
+    const sz = campfireZ + Math.sin(ang) * rad;
     const sy = sampleTerrainHeight(sx, sz);
-    const stone = new Mesh(new DodecahedronGeometry(0.14 + (i % 3) * 0.025, 0), stoneMat);
-    stone.scale.set(1.25, 0.7, 0.95);
-    stone.rotation.set(i * 0.7, ang, i * 0.4);
-    stone.position.set(sx, sy + 0.06, sz);
+    const stone = new Mesh(fireStoneGeo, stoneMat);
+    stone.scale.set(1.18 + (i % 3) * 0.16, 0.62 + (i % 2) * 0.18, 0.92 + (i % 4) * 0.12);
+    stone.rotation.set(i * 0.55, ang + i * 0.4, i * 0.35);
+    stone.position.set(sx, sy + 0.035, sz);
     stone.castShadow = true;
     root.add(stone);
   }
@@ -370,11 +385,11 @@ export async function buildCampSiteAssembly(
   if (bonfireGltf) {
     const logs = cloneIsolatedGLTF(bonfireGltf, true);
     normalizePropToWidth(logs, 0.92);
-    logs.position.set(campfireX, cfY + 0.04, campfireZ);
+    logs.position.set(campfireX, cfY + 0.03, campfireZ);
     root.add(logs);
   }
 
-  // Natural tree stump & fallen log framing the glade
+  // Natural tree stump & fallen log framing back-left glade cleanly outside all character paths
   if (stumpGltf) {
     const stump = cloneIsolatedGLTF(stumpGltf, true);
     normalizePropToHeight(stump, 0.72);
@@ -386,10 +401,10 @@ export async function buildCampSiteAssembly(
   if (fallenLogGltf) {
     const flog = cloneIsolatedGLTF(fallenLogGltf, true);
     normalizePropToWidth(flog, 2.8);
-    const lx = picnicCenterX + 3.8;
-    const lz = picnicCenterZ + 3.6;
+    const lx = 10.8;
+    const lz = 95.8;
     flog.position.set(lx, sampleTerrainHeight(lx, lz) - 0.04, lz);
-    flog.rotation.y = 0.55;
+    flog.rotation.y = 0.65;
     root.add(flog);
   }
 
@@ -583,13 +598,14 @@ export async function buildCampSiteAssembly(
   }
   root.add(dryGrassGroup);
 
-  // Subtle wildflower clusters around the sunlit glade & pond edge
+  // Multi-blossom wildflower tufts around the sunlit glade & pond edge (no single lollipop spheres)
   const flowerStemMat = new MeshStandardMaterial({ color: '#3b6b33', roughness: 0.88 });
   const petalColors = ['#c084fc', '#fde047', '#f9a8d4', '#e0f2fe'].map(
     (c) => new MeshStandardMaterial({ color: c, roughness: 0.72 })
   );
-  const stemGeo = new CylinderGeometry(0.008, 0.01, 0.26, 5);
-  const blossomGeo = new SphereGeometry(0.035, 6, 5);
+  const stemGeo = new CylinderGeometry(0.006, 0.008, 0.22, 5);
+  const petalGeo = new CylinderGeometry(0.022, 0.008, 0.012, 5);
+  const leafGeo = new ConeGeometry(0.024, 0.09, 4);
   for (let i = 0; i < 22; i++) {
     const ang = i * 1.9 + 0.4;
     const dist = 5.4 + (i % 5) * 1.15;
@@ -598,13 +614,25 @@ export async function buildCampSiteAssembly(
     const fy = sampleTerrainHeight(fx, fz);
     const fl = new Group();
     fl.position.set(fx, fy, fz);
-    const stem = new Mesh(stemGeo, flowerStemMat);
-    stem.position.y = 0.12;
-    stem.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.08;
-    const head = new Mesh(blossomGeo, petalColors[i % petalColors.length]);
-    head.scale.set(1.2, 0.55, 1.2);
-    head.position.y = 0.25;
-    fl.add(stem, head);
+    const pMat = petalColors[i % petalColors.length];
+    for (let b = 0; b < 3; b++) {
+      const subAng = (b / 3) * Math.PI * 2 + i * 0.5;
+      const tilt = 0.14 + (b % 2) * 0.08;
+      const stem = new Mesh(stemGeo, flowerStemMat);
+      stem.position.set(Math.cos(subAng) * 0.03, 0.1, Math.sin(subAng) * 0.03);
+      stem.rotation.set(Math.sin(subAng) * tilt, subAng, Math.cos(subAng) * tilt);
+      const blossom = new Mesh(petalGeo, pMat);
+      blossom.position.set(
+        Math.cos(subAng) * (0.03 + tilt * 0.11),
+        0.21 - b * 0.018,
+        Math.sin(subAng) * (0.03 + tilt * 0.11)
+      );
+      blossom.rotation.set(Math.sin(subAng) * 0.25, subAng, Math.cos(subAng) * 0.25);
+      const leaf = new Mesh(leafGeo, flowerStemMat);
+      leaf.position.set(Math.cos(subAng + 0.8) * 0.035, 0.04, Math.sin(subAng + 0.8) * 0.035);
+      leaf.rotation.set(0.55, subAng + 0.8, 0.35);
+      fl.add(stem, blossom, leaf);
+    }
     root.add(fl);
   }
 
@@ -618,6 +646,7 @@ export async function buildCampSiteAssembly(
     coolerLidPivot,
     backpackGroup,
     backpackSmallGroup,
+    grillGroup,
     meatGroup,
     bbqLidPivot,
     bbqCoalMat,

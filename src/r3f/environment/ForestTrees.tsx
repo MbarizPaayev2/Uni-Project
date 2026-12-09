@@ -1,11 +1,11 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
-  Color,
   DoubleSide,
   FrontSide,
+  Group,
   InstancedBufferAttribute,
   InstancedMesh,
   MeshStandardMaterial,
@@ -13,13 +13,18 @@ import {
   Vector3,
 } from 'three';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
+import { GRID_SIZE } from '@/lib/worldGrid';
+import { useForestInitStore } from '@/store/forestInitStore';
 import { useSimulationStore } from '@/store/simulationStore';
 import type { QualityPreset } from '@/types';
+import {
+  compileObjectAsync,
+  precompileShadowDepthShadersAsync,
+} from './asyncShaderCompile';
 import { getForestTextures } from './proceduralTextures';
 import {
   getForestLayout,
   PRESET_FRACTIONS,
-  type TreeInstanceRecord,
 } from './forestDistribution';
 import {
   getTreeArchetypeGeometries,
@@ -55,8 +60,17 @@ function initInstanceBuffers(mesh: InstancedMesh | null, capacity: number) {
 }
 
 export const ForestTrees: React.FC = () => {
+  const ready = useForestInitStore((s) => s.treesReady && s.texturesReady && s.envReady);
+  if (!ready) return null;
+  return <ForestTreesInner />;
+};
+
+const ForestTreesInner: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
-  const { camera } = useThree();
+  const { camera, gl, scene } = useThree();
+  const groupRef = useRef<Group | null>(null);
+  const shadersCompiledRef = useRef(false);
+  const initialPackIndexRef = useRef(0);
 
   const layout = useMemo(() => getForestLayout(), []);
   const geometries = useMemo(() => getTreeArchetypeGeometries(), []);
@@ -119,9 +133,13 @@ export const ForestTrees: React.FC = () => {
           `#include <emissivemap_fragment>
            float barkGlow = vWoodBurn.y;
            if (barkGlow > 0.02) {
-             float cracks = smoothstep(0.45, 0.9, sin(vWoodLocal.y * 4.5 + vWoodLocal.x * 14.0));
-             float flicker = 0.72 + 0.28 * sin(uTreeTime * 6.5 + vWoodLocal.y * 2.0);
-             totalEmissiveRadiance += vec3(1.0, 0.34, 0.04) * barkGlow * (0.25 + cracks * 0.85) * flicker;
+             float ang = atan(vWoodLocal.z, vWoodLocal.x);
+             float vertFurrow = sin(ang * 13.0 + sin(vWoodLocal.y * 1.9 + ang) * 1.35);
+             float emberPatch = 0.5 + 0.5 * sin(vWoodLocal.y * 2.4 + ang * 2.0);
+             float cracks = smoothstep(0.45, 0.92, vertFurrow) * smoothstep(0.28, 0.88, emberPatch);
+             float basalFade = mix(1.0, 0.32, smoothstep(0.15, 0.92, clamp(vWoodLocal.y, 0.0, 1.0)));
+             float flicker = 0.76 + 0.24 * sin(uTreeTime * 6.5 + vWoodLocal.y * 2.2 + ang);
+             totalEmissiveRadiance += vec3(0.95, 0.28, 0.03) * barkGlow * cracks * basalFade * flicker * 0.95;
            }`
         );
     };
@@ -229,199 +247,147 @@ export const ForestTrees: React.FC = () => {
     youngTree: { wood: [null, null, null], foliage: [null, null, null] },
   });
 
-  // Per-tree continuous burn visual buffer indexed by tree.index [scorch, glow, charLoss]
+  // Per-tree continuous burn visual buffer indexed by treeIdx [scorch, glow, charLoss]
   const treeBurnStates = useMemo(
-    () => new Float32Array(layout.trees.length * 3),
-    [layout.trees.length]
+    () => new Float32Array(layout.treeCount * 3),
+    [layout.treeCount]
   );
-  // Reverse O(1) lookup from tree.index -> current active LOD tier + slot
+  // Reverse O(1) lookup from treeIdx -> current active LOD tier + slot
   const treeActiveTier = useMemo(
-    () => new Int8Array(layout.trees.length).fill(-1),
-    [layout.trees.length]
+    () => new Int8Array(layout.treeCount).fill(-1),
+    [layout.treeCount]
   );
   const treeActiveSlot = useMemo(
-    () => new Uint16Array(layout.trees.length),
-    [layout.trees.length]
+    () => new Uint16Array(layout.treeCount),
+    [layout.treeCount]
   );
 
   const lastCamPos = useRef(new Vector3(99999, 99999, 99999));
   const lastPreset = useRef<QualityPreset | null>(null);
   const lastTreeVersion = useRef(-1);
   const lastEpochRef = useRef(-1);
-  const whiteCol = useMemo(() => new Color(1, 1, 1), []);
+  const lastResetCountRef = useRef(-1);
+
+  const tryRevealTrees = useCallback(() => {
+    if (
+      shadersCompiledRef.current &&
+      initialPackIndexRef.current >= TREE_ARCHETYPES.length &&
+      groupRef.current
+    ) {
+      groupRef.current.visible = true;
+      useForestInitStore.getState().markSubsystemReady('treesGpuReady');
+    }
+  }, []);
 
   useEffect(() => {
     for (const arch of TREE_ARCHETYPES) {
-      const cap = Math.max(1, layout.treesByArchetype[arch].length);
+      const cap = Math.max(1, layout.indicesByArchetype[arch].length);
       const archRefs = refs.current[arch];
       for (const tier of [0, 1, 2] as const) {
         initInstanceBuffers(archRefs.wood[tier], cap);
         initInstanceBuffers(archRefs.foliage[tier], cap);
       }
     }
+    treeActiveTier.fill(-1);
+    initialPackIndexRef.current = 0;
     lastCamPos.current.set(99999, 99999, 99999);
-  }, [layout]);
+  }, [layout, treeActiveTier]);
 
   useEffect(() => {
     lastPreset.current = null;
   }, [qualityPreset]);
 
-  useFrame((_, delta) => {
-    const store = useSimulationStore.getState();
-    if (!store.isPaused) {
-      sharedTimeUniform.value += Math.min(0.06, delta);
-    }
-    sharedWindUniform.value = Math.max(0, Math.min(1, store.params.windSpeed / 50));
+  useEffect(() => {
+    let cancelled = false;
+    const grp = groupRef.current;
+    if (!grp) return;
+    shadersCompiledRef.current = false;
+    grp.visible = false;
 
-    // 1. Handle clean simulation Reset without rebuilding geometries
-    if (store.runEpoch !== lastEpochRef.current) {
-      lastEpochRef.current = store.runEpoch;
-      treeBurnStates.fill(0);
-      lastCamPos.current.set(99999, 99999, 99999); // Force full clean LOD repack with zeroed burn
-      fireRuntimeState.dirtyTreeCells.clear();
-      lastTreeVersion.current = fireRuntimeState.treeVisualVersion;
-    }
+    void (async () => {
+      if (qualityPreset !== 'low') {
+        await precompileShadowDepthShadersAsync(
+          gl,
+          camera,
+          scene,
+          textures.foliageMap,
+          0.42
+        );
+      }
+      if (cancelled || !groupRef.current) return;
+      await compileObjectAsync(gl, groupRef.current, camera, scene, 6);
+      if (cancelled) return;
+      shadersCompiledRef.current = true;
+      tryRevealTrees();
+    })();
 
-    // 2. Apply incremental dirty-cell updates in O(dirtyCells) instead of scanning all 11,500 trees
-    const dirtySet = fireRuntimeState.dirtyTreeCells;
-    const hasIncrementalDiffs =
-      lastTreeVersion.current !== fireRuntimeState.treeVisualVersion &&
-      dirtySet.size > 0;
+    return () => {
+      cancelled = true;
+    };
+  }, [gl, camera, scene, woodMaterial, foliageMaterial, qualityPreset, textures, tryRevealTrees]);
 
-    if (hasIncrementalDiffs) {
-      const dirtyMeshes = new Set<{ arch: TreeArchetype; tier: LODTier }>();
-
-      dirtySet.forEach((cellIdx) => {
-        const treeIndices = layout.cellToTreeIndices.get(cellIdx);
-        if (!treeIndices) return;
-
-        const stage = fireRuntimeState.cellStage[cellIdx];
-        const inten = fireRuntimeState.cellIntensity[cellIdx];
-        const burnProg = fireRuntimeState.cellBurnProgress[cellIdx];
-        const heat = fireRuntimeState.cellHeat[cellIdx];
-        const ember = fireRuntimeState.cellEmberHeat[cellIdx];
-
-        for (let i = 0; i < treeIndices.length; i++) {
-          const tIdx = treeIndices[i];
-          const tree = layout.trees[tIdx];
-          if (!tree) continue;
-
-          // Subtle organic variation across trees sharing a 20m cell
-          const seedVar = 0.85 + ((tIdx * 17) % 30) / 100;
-          let scorch = 0;
-          let glow = 0;
-          let charLoss = 0;
-
-          if (fireRuntimeState.cellFirebreak[cellIdx] === 1) {
-            // Trees cleared cleanly inside dug firebreak corridor
-            charLoss = 2.0;
-          } else if (stage === 1) {
-            scorch = heat * 0.35;
-          } else if (stage === 2) {
-            scorch = Math.min(1, 0.35 + heat * 0.65);
-          } else if (stage === 3) {
-            scorch = 1.0;
-            glow = Math.min(1.2, inten * seedVar);
-            charLoss = Math.min(0.9, burnProg * 0.85 * seedVar);
-          } else if (stage === 4) {
-            scorch = 1.0;
-            glow = ember * 0.48 * seedVar;
-            // Retain ragged semi-charred crown differences so burned forest isn't uniform
-            charLoss = Math.min(0.96, 0.72 + ((tIdx * 13) % 24) / 100);
-          }
-
-          treeBurnStates[tIdx * 3 + 0] = scorch;
-          treeBurnStates[tIdx * 3 + 1] = glow;
-          treeBurnStates[tIdx * 3 + 2] = charLoss;
-
-          const rawTier = treeActiveTier[tIdx];
-          if (rawTier === 0 || rawTier === 1 || rawTier === 2) {
-            const tier: LODTier = rawTier;
-            const slot = treeActiveSlot[tIdx];
-            const archRefs = refs.current[tree.archetype];
-            const wMesh = archRefs.wood[tier];
-            const fMesh = archRefs.foliage[tier];
-            if (wMesh) {
-              const wAttr = wMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
-              if (wAttr) wAttr.setXYZ(slot, scorch, glow, charLoss);
-            }
-            if (fMesh) {
-              const fAttr = fMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
-              if (fAttr) fAttr.setXYZ(slot, scorch, glow, charLoss);
-            }
-            dirtyMeshes.add({ arch: tree.archetype, tier });
-          }
-        }
-      });
-
-      dirtyMeshes.forEach(({ arch, tier }) => {
-        const wMesh = refs.current[arch].wood[tier];
-        const fMesh = refs.current[arch].foliage[tier];
-        const wAttr = wMesh?.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
-        const fAttr = fMesh?.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
-        if (wAttr) wAttr.needsUpdate = true;
-        if (fAttr) fAttr.needsUpdate = true;
-      });
-
-      dirtySet.clear();
-      lastTreeVersion.current = fireRuntimeState.treeVisualVersion;
-    }
-
-    // 3. Distance-based LOD rebuild ONLY when camera moves > 4m or quality preset changes
-    const movedSq = lastCamPos.current.distanceToSquared(camera.position);
-    if (movedSq < 16 && lastPreset.current === qualityPreset) {
-      return;
-    }
-
-    lastCamPos.current.copy(camera.position);
-    lastPreset.current = qualityPreset;
-
-    const fraction = PRESET_FRACTIONS[qualityPreset];
-    const { lod1, lod2 } = LOD_DISTANCES[qualityPreset];
-    const lod1Sq = lod1 * lod1;
-    const lod2Sq = lod2 * lod2;
-
-    const camX = camera.position.x;
-    const camZ = camera.position.z;
-
-    treeActiveTier.fill(-1);
-
-    for (const arch of TREE_ARCHETYPES) {
-      const list: TreeInstanceRecord[] = layout.treesByArchetype[arch];
+  const packArchetypeLODs = useCallback(
+    (
+      arch: TreeArchetype,
+      camX: number,
+      camZ: number,
+      fraction: number,
+      lod1Sq: number,
+      lod2Sq: number
+    ) => {
+      const list = layout.indicesByArchetype[arch];
       const activeTotal = Math.floor(list.length * fraction);
       const archRefs = refs.current[arch];
+      const { treeMatrices, treeTints, treePositions, treeCellIndices } = layout;
 
       const counts: [number, number, number] = [0, 0, 0];
 
       for (let i = 0; i < activeTotal; i++) {
-        const tree = list[i];
-        const dx = tree.x - camX;
-        const dz = tree.z - camZ;
+        const tIdx = list[i];
+        const dx = treePositions[tIdx * 3] - camX;
+        const dz = treePositions[tIdx * 3 + 2] - camZ;
         const d2 = dx * dx + dz * dz;
 
         const tier: LODTier = d2 < lod1Sq ? 0 : d2 < lod2Sq ? 1 : 2;
         const slot = counts[tier];
         counts[tier] += 1;
 
-        treeActiveTier[tree.index] = tier;
-        treeActiveSlot[tree.index] = slot;
+        treeActiveTier[tIdx] = tier;
+        treeActiveSlot[tIdx] = slot;
 
-        const isCleared = fireRuntimeState.cellFirebreak[tree.cellIndex] === 1;
-        const b0 = isCleared ? 0 : treeBurnStates[tree.index * 3 + 0];
-        const b1 = isCleared ? 0 : treeBurnStates[tree.index * 3 + 1];
-        const b2 = isCleared ? 2.0 : treeBurnStates[tree.index * 3 + 2];
+        const isCleared = fireRuntimeState.cellFirebreak[treeCellIndices[tIdx]] === 1;
+        const b0 = isCleared ? 0 : treeBurnStates[tIdx * 3 + 0];
+        const b1 = isCleared ? 0 : treeBurnStates[tIdx * 3 + 1];
+        const b2 = isCleared ? 2.0 : treeBurnStates[tIdx * 3 + 2];
 
         const wMesh = archRefs.wood[tier];
         const fMesh = archRefs.foliage[tier];
+        const mSrc = tIdx * 16;
+        const mDst = slot * 16;
+        const cDst = slot * 3;
+
         if (wMesh) {
-          wMesh.setMatrixAt(slot, tree.matrix);
-          wMesh.setColorAt(slot, whiteCol);
+          const matArrW = wMesh.instanceMatrix.array as Float32Array;
+          for (let m = 0; m < 16; m++) matArrW[mDst + m] = treeMatrices[mSrc + m];
+          if (wMesh.instanceColor) {
+            const colArrW = wMesh.instanceColor.array as Float32Array;
+            colArrW[cDst] = 1;
+            colArrW[cDst + 1] = 1;
+            colArrW[cDst + 2] = 1;
+          }
           const wAttr = wMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
           if (wAttr) wAttr.setXYZ(slot, b0, b1, b2);
         }
         if (fMesh) {
-          fMesh.setMatrixAt(slot, tree.matrix);
-          fMesh.setColorAt(slot, tree.tint);
+          const matArrF = fMesh.instanceMatrix.array as Float32Array;
+          for (let m = 0; m < 16; m++) matArrF[mDst + m] = treeMatrices[mSrc + m];
+          if (fMesh.instanceColor) {
+            const colArrF = fMesh.instanceColor.array as Float32Array;
+            const cSrc = tIdx * 3;
+            colArrF[cDst] = treeTints[cSrc];
+            colArrF[cDst + 1] = treeTints[cSrc + 1];
+            colArrF[cDst + 2] = treeTints[cSrc + 2];
+          }
           const fAttr = fMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
           if (fAttr) fAttr.setXYZ(slot, b0, b1, b2);
         }
@@ -449,15 +415,218 @@ export const ForestTrees: React.FC = () => {
           if (fAttr) fAttr.needsUpdate = true;
         }
       }
+    },
+    [layout, treeActiveSlot, treeActiveTier, treeBurnStates]
+  );
+
+  useFrame((_, delta) => {
+    const store = useSimulationStore.getState();
+    if (!store.isPaused) {
+      sharedTimeUniform.value += Math.min(0.06, delta);
+    }
+    sharedWindUniform.value = Math.max(0, Math.min(1, store.params.windSpeed / 50));
+
+    // 1. Handle clean simulation / scrub Reset without rebuilding geometries
+    if (
+      store.runEpoch !== lastEpochRef.current ||
+      fireRuntimeState.resetCount !== lastResetCountRef.current
+    ) {
+      lastEpochRef.current = store.runEpoch;
+      lastResetCountRef.current = fireRuntimeState.resetCount;
+      treeBurnStates.fill(0);
+      treeActiveTier.fill(-1);
+      initialPackIndexRef.current = 0;
+      lastCamPos.current.set(99999, 99999, 99999);
+      fireRuntimeState.dirtyTreeCells.clear();
+      lastTreeVersion.current = fireRuntimeState.treeVisualVersion;
+    }
+
+    // 2. Apply incremental dirty-cell updates with realistic 5-tier post-fire ecological damage mosaic
+    const dirtySet = fireRuntimeState.dirtyTreeCells;
+    const hasIncrementalDiffs =
+      lastTreeVersion.current !== fireRuntimeState.treeVisualVersion &&
+      dirtySet.size > 0;
+
+    if (hasIncrementalDiffs) {
+      const dirtyMeshKeys = new Set<string>();
+
+      dirtySet.forEach((cellIdx) => {
+        const treeIndices = layout.cellToTreeIndices.get(cellIdx);
+        if (!treeIndices) return;
+
+        const stage = fireRuntimeState.cellStage[cellIdx];
+        const inten = fireRuntimeState.cellIntensity[cellIdx];
+        const burnProg = fireRuntimeState.cellBurnProgress[cellIdx];
+        const heat = fireRuntimeState.cellHeat[cellIdx];
+        const ember = fireRuntimeState.cellEmberHeat[cellIdx];
+        const cooling = fireRuntimeState.cellWaterCooling[cellIdx];
+
+        const col = cellIdx % GRID_SIZE;
+        const row = Math.floor(cellIdx / GRID_SIZE);
+        let burnedNeighbors = 0;
+        let validNeighbors = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+          const nr = row + dr;
+          if (nr < 0 || nr >= GRID_SIZE) continue;
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const nc = col + dc;
+            if (nc < 0 || nc >= GRID_SIZE) continue;
+            validNeighbors += 1;
+            const nIdx = nr * GRID_SIZE + nc;
+            if (
+              fireRuntimeState.cellStage[nIdx] >= 3 ||
+              fireRuntimeState.cellBurnProgress[nIdx] > 0.35
+            ) {
+              burnedNeighbors += 1;
+            }
+          }
+        }
+        const neighborBurnRatio = validNeighbors > 0 ? burnedNeighbors / validNeighbors : 1;
+
+        for (let i = 0; i < treeIndices.length; i++) {
+          const tIdx = treeIndices[i];
+          const arch = TREE_ARCHETYPES[layout.treeArchetypeIndices[tIdx]];
+          if (!arch) continue;
+
+          // Deterministic individual tree resilience & microenvironment variance
+          const seedVar = 0.85 + ((tIdx * 17) % 30) / 100;
+          const treeSurvival = ((Math.imul(tIdx + 1, 2654435761) >>> 24) & 255) / 255;
+          let scorch = 0;
+          let glow = 0;
+          let charLoss = 0;
+
+          if (fireRuntimeState.cellFirebreak[cellIdx] === 1) {
+            charLoss = 2.0;
+          } else if (stage === 1) {
+            scorch = heat * 0.35;
+          } else if (stage === 2) {
+            scorch = Math.min(1, 0.32 + heat * 0.62);
+          } else if (stage === 3) {
+            const dampFactor = Math.max(0.25, 1 - cooling * 0.65);
+            scorch = Math.min(1, 0.55 + burnProg * 0.45);
+            glow = Math.min(1.2, inten * seedVar * dampFactor);
+            charLoss = Math.min(0.88, burnProg * 0.82 * seedVar * dampFactor);
+          } else if (stage === 4) {
+            if (cooling > 0.35 && neighborBurnRatio < 0.72) {
+              // Water-protected stand: mixed scorched edge & surviving green foliage
+              if (treeSurvival < 0.38) {
+                scorch = 0.12 + treeSurvival * 0.3;
+                charLoss = 0;
+              } else {
+                scorch = 0.35 + treeSurvival * 0.42;
+                charLoss = 0.08 + treeSurvival * 0.18;
+              }
+            } else if (neighborBurnRatio >= 0.72 && burnProg > 0.62) {
+              // Deep central burn scar (mostly dead/charred, rare resilient tall bark survivors)
+              scorch = 1.0;
+              glow = ember * 0.44 * seedVar;
+              charLoss = treeSurvival < 0.08 ? 0.48 : Math.min(0.96, 0.76 + treeSurvival * 0.2);
+            } else if (neighborBurnRatio >= 0.4) {
+              // Inner transitional ring: severe damage mixed with partial crowns
+              if (treeSurvival < 0.14) {
+                scorch = 0.25;
+                charLoss = 0.04;
+              } else {
+                scorch = 0.72 + treeSurvival * 0.28;
+                glow = ember * 0.24 * seedVar;
+                charLoss = 0.32 + treeSurvival * 0.32;
+              }
+            } else {
+              // Outer wildfire perimeter: patchy lightly scorched needles & green survivors
+              if (treeSurvival < 0.32) {
+                scorch = treeSurvival * 0.38;
+                charLoss = 0;
+              } else {
+                scorch = 0.28 + treeSurvival * 0.48;
+                charLoss = 0.06 + treeSurvival * 0.2;
+              }
+            }
+          }
+
+          treeBurnStates[tIdx * 3 + 0] = scorch;
+          treeBurnStates[tIdx * 3 + 1] = glow;
+          treeBurnStates[tIdx * 3 + 2] = charLoss;
+
+          const rawTier = treeActiveTier[tIdx];
+          if (rawTier === 0 || rawTier === 1 || rawTier === 2) {
+            const tier: LODTier = rawTier;
+            const slot = treeActiveSlot[tIdx];
+            const archRefs = refs.current[arch];
+            const wMesh = archRefs.wood[tier];
+            const fMesh = archRefs.foliage[tier];
+            if (wMesh) {
+              const wAttr = wMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
+              if (wAttr) wAttr.setXYZ(slot, scorch, glow, charLoss);
+            }
+            if (fMesh) {
+              const fAttr = fMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
+              if (fAttr) fAttr.setXYZ(slot, scorch, glow, charLoss);
+            }
+            dirtyMeshKeys.add(`${arch}:${tier}`);
+          }
+        }
+      });
+
+      dirtyMeshKeys.forEach((key) => {
+        const sep = key.indexOf(':');
+        const arch = key.slice(0, sep) as TreeArchetype;
+        const tier = Number(key.slice(sep + 1)) as LODTier;
+        const wMesh = refs.current[arch].wood[tier];
+        const fMesh = refs.current[arch].foliage[tier];
+        const wAttr = wMesh?.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
+        const fAttr = fMesh?.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
+        if (wAttr) wAttr.needsUpdate = true;
+        if (fAttr) fAttr.needsUpdate = true;
+      });
+
+      dirtySet.clear();
+      lastTreeVersion.current = fireRuntimeState.treeVisualVersion;
+    }
+
+    const fraction = PRESET_FRACTIONS[qualityPreset];
+    const { lod1, lod2 } = LOD_DISTANCES[qualityPreset];
+    const lod1Sq = lod1 * lod1;
+    const lod2Sq = lod2 * lod2;
+    const camX = camera.position.x;
+    const camZ = camera.position.z;
+
+    // 3a. Initial staggered startup pack: 1 species archetype per frame (~2–4 ms/frame)
+    if (initialPackIndexRef.current < TREE_ARCHETYPES.length) {
+      const arch = TREE_ARCHETYPES[initialPackIndexRef.current];
+      packArchetypeLODs(arch, camX, camZ, fraction, lod1Sq, lod2Sq);
+      initialPackIndexRef.current += 1;
+      if (initialPackIndexRef.current >= TREE_ARCHETYPES.length) {
+        lastCamPos.current.copy(camera.position);
+        lastPreset.current = qualityPreset;
+        tryRevealTrees();
+      }
+      return;
+    }
+
+    // 3b. Distance-based LOD rebuild ONLY when camera moves > 16m or quality preset changes
+    //     (prevents 32,000-tree CPU repacks & 30 GPU buffer uploads 3x/sec during smooth camera sweeps)
+    const movedSq = lastCamPos.current.distanceToSquared(camera.position);
+    if (movedSq < 256 && lastPreset.current === qualityPreset) {
+      return;
+    }
+
+    lastCamPos.current.copy(camera.position);
+    lastPreset.current = qualityPreset;
+
+    treeActiveTier.fill(-1);
+
+    for (const arch of TREE_ARCHETYPES) {
+      packArchetypeLODs(arch, camX, camZ, fraction, lod1Sq, lod2Sq);
     }
   });
 
   const castLod0Shadow = qualityPreset !== 'low';
 
   return (
-    <group name="forest-trees">
+    <group ref={groupRef} visible={false} name="forest-trees">
       {TREE_ARCHETYPES.map((arch) => {
-        const cap = Math.max(1, layout.treesByArchetype[arch].length);
+        const cap = Math.max(1, layout.indicesByArchetype[arch].length);
         const set = geometries[arch];
         const tiers: Array<{
           tier: LODTier;

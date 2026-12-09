@@ -20,6 +20,7 @@ import { GRID_SIZE, gridToWorldCenter } from '@/lib/worldGrid';
 import { createSeededRng, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import { sampleDeterministicWind } from '@/simulation/wind';
 import { fireRuntimeState, RUNTIME_TOTAL_CELLS } from '@/store/fireRuntimeState';
+import { useForestInitStore } from '@/store/forestInitStore';
 import { useSimulationStore } from '@/store/simulationStore';
 import { getForestLayout } from '@/r3f/environment/forestDistribution';
 import type { QualityPreset } from '@/types';
@@ -194,8 +195,9 @@ function buildFlameTongueClusterGeometry(): BufferGeometry {
 
 export const FireRenderer: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
+  const treesReady = useForestInitStore((s) => s.treesReady);
   const { camera } = useThree();
-  const forestLayout = useMemo(() => getForestLayout(), []);
+  const forestLayout = useMemo(() => (treesReady ? getForestLayout() : null), [treesReady]);
 
   const groundRef = useRef<InstancedMesh | null>(null);
   const treeRef = useRef<InstancedMesh | null>(null);
@@ -407,22 +409,29 @@ export const FireRenderer: React.FC = () => {
       const intensity = fireRuntimeState.cellIntensity[idx];
       if (intensity < 0.12) continue;
 
-      const cellTrees = forestLayout.cellToTreeIndices.get(idx);
-      if (!cellTrees || cellTrees.length === 0) continue;
+      const cellTrees = forestLayout ? forestLayout.cellToTreeIndices.get(idx) : undefined;
+      if (!cellTrees || cellTrees.length === 0 || !forestLayout) continue;
 
       // Distribute across up to 2 trees per cell early, or 1 prioritized representative tree under large fire
       const maxPerCell = treeStride === 1 && tCount < budget.tree * 0.6 ? 2 : 1;
       const treesToIgnite = Math.min(cellTrees.length, maxPerCell);
 
       for (let k = 0; k < treesToIgnite && tCount < budget.tree; k++) {
-        const tree = forestLayout.trees[cellTrees[k]];
-        if (!tree) continue;
+        const tIdx = cellTrees[k];
+        if (tIdx >= forestLayout.treeCount) continue;
 
-        const trunkPhase = (tree.index * 1.37) % (Math.PI * 2);
-        const trunkW = (1.1 + intensity * 1.05) * tree.scaleXZ * treeProxyScale;
-        const trunkH = (2.1 + intensity * 2.5) * tree.scaleY;
+        const tx = forestLayout.treePositions[tIdx * 3];
+        const ty = forestLayout.treePositions[tIdx * 3 + 1];
+        const tz = forestLayout.treePositions[tIdx * 3 + 2];
+        const scaleXZ = forestLayout.treeScalesXZ[tIdx];
+        const scaleY = forestLayout.treeScalesY[tIdx];
+        const archIdx = forestLayout.treeArchetypeIndices[tIdx];
 
-        scratchPos.set(tree.x, tree.y + 0.65 * tree.scaleY, tree.z);
+        const trunkPhase = (tIdx * 1.37) % (Math.PI * 2);
+        const trunkW = (1.1 + intensity * 1.05) * scaleXZ * treeProxyScale;
+        const trunkH = (2.1 + intensity * 2.5) * scaleY;
+
+        scratchPos.set(tx, ty + 0.65 * scaleY, tz);
         scratchQuat.setFromAxisAngle(upAxis, trunkPhase);
         scratchScale.set(trunkW, trunkH, trunkW);
         scratchMat.compose(scratchPos, scratchQuat, scratchScale);
@@ -433,18 +442,18 @@ export const FireRenderer: React.FC = () => {
         if (intensity > 0.56 && tCount < budget.tree) {
           const crownPhase = (trunkPhase + 2.35) % (Math.PI * 2);
           const crownBaseY =
-            tree.archetype === 'broadleaf'
-              ? tree.y + 6.4 * tree.scaleY
-              : tree.archetype === 'tallPine'
-              ? tree.y + 9.2 * tree.scaleY
-              : tree.y + 4.8 * tree.scaleY;
-          const crownW = (1.9 + intensity * 1.55) * tree.scaleXZ * treeProxyScale;
-          const crownH = (2.4 + intensity * 3.0) * tree.scaleY;
+            archIdx === 3
+              ? ty + 6.4 * scaleY
+              : archIdx === 0
+              ? ty + 9.2 * scaleY
+              : ty + 4.8 * scaleY;
+          const crownW = (1.9 + intensity * 1.55) * scaleXZ * treeProxyScale;
+          const crownH = (2.4 + intensity * 3.0) * scaleY;
 
           scratchPos.set(
-            tree.x + Math.cos(crownPhase) * 0.45,
+            tx + Math.cos(crownPhase) * 0.45,
             crownBaseY,
-            tree.z + Math.sin(crownPhase) * 0.45
+            tz + Math.sin(crownPhase) * 0.45
           );
           scratchQuat.setFromAxisAngle(upAxis, crownPhase);
           scratchScale.set(crownW, crownH, crownW);

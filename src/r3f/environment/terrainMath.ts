@@ -7,7 +7,11 @@
 //   - Future Phase 5 fire alignment
 // ============================================================
 
-import { WORLD_HALF_SIZE } from '@/lib/worldGrid';
+import { TERRAIN_SKIRT_SIZE, WORLD_HALF_SIZE } from '@/lib/worldGrid';
+
+export const STATION_POS: [number, number] = [230, -130];
+export const STATION_YAW_RAD = -0.58;
+const STATION_PAD_ELEVATION = 46.0;
 
 // ─── Deterministic PRNG (Mulberry32) ───────────────────────────
 export function createSeededRng(seed: number): () => number {
@@ -139,13 +143,53 @@ export function sampleTerrainHeight(x: number, z: number): number {
   const rawHeight =
     (12 + hills + mountains + midRolls) * vistaFlatten + micro + outerRidges;
 
+  // Mountain Emergency Radio Station & 112 Helipad ridge plateau at (118, -18)
+  const stDx = x - STATION_POS[0];
+  const stDz = z - STATION_POS[1];
+  const stDist = Math.hypot(stDx, stDz);
+  const ridgedHeight =
+    stDist < 72
+      ? lerp(
+          rawHeight,
+          STATION_PAD_ELEVATION,
+          1 - smoothstep(22.5, 72.0, stDist)
+        )
+      : rawHeight;
+
   // Smooth oval depression for Woodland Spring Pond at (15.5, 102.0)
   const pondDx = (x - 15.5) / 5.4;
   const pondDz = (z - 102.0) / 4.6;
   const pondR = Math.hypot(pondDx, pondDz);
   const pondDip = pondR < 1.35 ? (1 - smoothstep(0.35, 1.35, pondR)) * 0.65 : 0;
 
-  return Math.max(0.5, rawHeight - pondDip);
+  return Math.max(0.5, ridgedHeight - pondDip);
+}
+
+/**
+ * Evaluates the exact linearly-interpolated height of the coarse ForestTerrain
+ * mesh at world (x, z) so overlaid ground meshes (lake, dirt road, scorch mat)
+ * align seamlessly with coarse terrain triangles with zero ridge slicing.
+ */
+export function sampleCoarseTerrainHeight(x: number, z: number, segs: number): number {
+  const half = TERRAIN_SKIRT_SIZE * 0.5;
+  const step = TERRAIN_SKIRT_SIZE / segs;
+  const kx = Math.max(0, Math.min(segs - 1, Math.floor((x + half) / step)));
+  const kz = Math.max(0, Math.min(segs - 1, Math.floor((z + half) / step)));
+  const x0 = kx * step - half;
+  const x1 = (kx + 1) * step - half;
+  const z0 = kz * step - half;
+  const z1 = (kz + 1) * step - half;
+
+  const h00 = sampleTerrainHeight(x0, z0);
+  const h10 = sampleTerrainHeight(x1, z0);
+  const h01 = sampleTerrainHeight(x0, z1);
+  const h11 = sampleTerrainHeight(x1, z1);
+
+  const u = Math.max(0, Math.min(1, (x - x0) / step));
+  const v = Math.max(0, Math.min(1, (z - z0) / step));
+  return u + v <= 1
+    ? h00 + u * (h10 - h00) + v * (h01 - h00)
+    : h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11);
 }
 
 /**
@@ -250,15 +294,71 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
     pondClearMask = smoothstep(5.2, 7.6, pondDist);
   }
 
-  // Keep curved forest access road corridor drivable while framing road tightly with trees
+  // Keep curved forest access road corridor drivable + K-turn apron clear at [-7.5, 110.5]
   const roadDist = distanceToAccessRoadMeters(x, z);
-  const roadClearMask = roadDist < 8 ? smoothstep(3.6, 6.2, roadDist) : 1;
+  const roadClearMask = roadDist < 9 ? smoothstep(4.6, 7.6, roadDist) : 1;
+  let kTurnClearMask = 1;
+  if (x > -20 && x < 6 && z > 102 && z < 130) {
+    const kDist = Math.hypot((x + 6.5) * 0.92, (z - 112.5) * 0.92);
+    const rayDist = Math.sqrt(distToForestRoadSegmentSq(x, z, -1.0, 119.5, -16.0, 121.0));
+    kTurnClearMask = smoothstep(7.2, 11.2, Math.min(kDist, rayDist));
+  }
+
+  // Act 1 pond establishing & aerial descent sightline corridor [9.5, 128.0] -> [15.5, 102.0]
+  let pondViewMask = 1;
+  if (x > -2 && x < 26 && z > 94 && z < 136) {
+    const dSq = distToForestRoadSegmentSq(x, z, 9.5, 128.0, 15.5, 102.0);
+    pondViewMask = smoothstep(8.0, 12.5, Math.sqrt(dSq));
+  }
+
+  // Act 5/6/7 firefront & firefighter hose attack sightline glade corridor [-2.5, 97.5] -> [14, 82] & [2, 104] -> [14.5, 76]
+  let fireSightMask = 1;
+  if (x > -10 && x < 26 && z > 70 && z < 110) {
+    const dSq1 = distToForestRoadSegmentSq(x, z, -2.5, 97.5, 14.0, 82.0);
+    const dSq2 = distToForestRoadSegmentSq(x, z, 2.0, 104.0, 14.5, 76.0);
+    fireSightMask = smoothstep(7.2, 11.5, Math.sqrt(Math.min(dSq1, dSq2)));
+  }
 
   // Compact tripod & immediate forward sightline clearance at hero camera [-14, 134]
   let camClearMask = 1;
   if (x > -26 && x < 2 && z > 114 && z < 146) {
     const camDist = Math.hypot((x + 12.2) * 0.92, (z - 127.5) * 0.92);
     camClearMask = smoothstep(5.5, 11.4, camDist);
+  }
+
+  // Mountain Emergency Radio Station pad, SW helipad flight-path & SE camera overlook clearing
+  let stationClearMask = 1;
+  if (
+    x > STATION_POS[0] - 48 &&
+    x < STATION_POS[0] + 52 &&
+    z > STATION_POS[1] - 48 &&
+    z < STATION_POS[1] + 52
+  ) {
+    const stDist = Math.hypot(x - STATION_POS[0], z - STATION_POS[1]);
+    const stPadClear = smoothstep(32.0, 44.0, stDist);
+    const flightCorridorDist = Math.sqrt(
+      distToForestRoadSegmentSq(
+        x,
+        z,
+        STATION_POS[0] + 6.8,
+        STATION_POS[1] + 6.9,
+        STATION_POS[0] - 32.0,
+        STATION_POS[1] + 38.0
+      )
+    );
+    const flightClear = smoothstep(11.0, 19.0, flightCorridorDist);
+    const camDist = Math.sqrt(
+      distToForestRoadSegmentSq(
+        x,
+        z,
+        STATION_POS[0] + 30.0,
+        STATION_POS[1] + 30.0,
+        STATION_POS[0],
+        STATION_POS[1]
+      )
+    );
+    const camClear = smoothstep(14.0, 22.0, camDist);
+    stationClearMask = stPadClear * flightClear * camClear;
   }
 
   const slope = precomputedSlopeDeg ?? sampleTerrainSlopeDegrees(x, z);
@@ -269,6 +369,15 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
     macroMask * 0.24 +
     (gladeNoise < -0.48 ? (gladeNoise + 0.48) * 1.45 : 0);
 
-  density *= picnicClearMask * pondClearMask * roadClearMask * camClearMask * slopeSuitability;
+  density *=
+    picnicClearMask *
+    pondClearMask *
+    pondViewMask *
+    fireSightMask *
+    roadClearMask *
+    kTurnClearMask *
+    camClearMask *
+    stationClearMask *
+    slopeSuitability;
   return Math.max(0, Math.min(1, density));
 }

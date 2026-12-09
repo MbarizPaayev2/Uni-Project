@@ -48,11 +48,7 @@ export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
     const clampedDt = Math.max(0, Math.min(0.08, deltaSec));
     const nextElapsed = state.elapsedSec + clampedDt;
     if (nextElapsed >= CINEMATIC_TOTAL_DURATION) {
-      set({
-        elapsedSec: CINEMATIC_TOTAL_DURATION,
-        status: 'COMPLETED',
-        hasCompletedOnce: true,
-      });
+      get().completeIntro();
       return;
     }
     set({ elapsedSec: nextElapsed });

@@ -104,6 +104,21 @@ function buildFallenLogGeometry(seed: number): BufferGeometry {
   return nonIndexed;
 }
 
+export function hasPropGeometriesCached(): boolean {
+  return cachedProps !== null;
+}
+
+export async function buildPropGeometriesIncremental(): Promise<PropGeometrySet> {
+  if (cachedProps) return cachedProps;
+  const rockBoulder = buildRockGeometry(8801);
+  if (typeof requestAnimationFrame !== 'undefined') {
+    await new Promise<void>((r) => requestAnimationFrame(() => r()));
+  }
+  const fallenLog = buildFallenLogGeometry(8802);
+  cachedProps = { rockBoulder, fallenLog };
+  return cachedProps;
+}
+
 export function getPropGeometries(): PropGeometrySet {
   if (cachedProps) return cachedProps;
   cachedProps = {

@@ -92,12 +92,12 @@ export const FireLightingSystem: React.FC = () => {
         light.position.set(slot.x, slot.y, slot.z);
         light.intensity = slot.intensity;
         light.distance = slot.distance;
-        light.visible = slot.intensity > 0.4;
+        light.visible = true;
       } else {
-        // Smooth decay out of unused pooled lights so no abrupt popping occurs
+        // Keep visible=true with intensity=0 so Three.js NUM_POINT_LIGHTS stays constant
         slot.intensity += (0 - slot.intensity) * smoothStep;
-        light.intensity = slot.intensity;
-        light.visible = slot.intensity > 0.25;
+        light.intensity = slot.intensity > 0.25 ? slot.intensity : 0;
+        light.visible = true;
       }
     }
   });
@@ -114,7 +114,7 @@ export const FireLightingSystem: React.FC = () => {
           intensity={0}
           distance={110}
           decay={1.45}
-          visible={false}
+          visible
         />
       ))}
     </group>

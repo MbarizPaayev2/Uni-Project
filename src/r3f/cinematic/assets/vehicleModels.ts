@@ -10,7 +10,6 @@
 
 import {
   CanvasTexture,
-  CylinderGeometry,
   DoubleSide,
   Group,
   Material,
@@ -64,6 +63,9 @@ export interface HelicopterAssembly {
   mainRotorPivot: Group;
   tailRotorPivot: Group;
   bucketRigGroup: Group;
+  waterSurfaceObj: Object3D | null;
+  dumpValveObj: Object3D | null;
+  waterFullY: number;
   bellyDropOriginLocal: [number, number, number];
 }
 
@@ -115,6 +117,61 @@ function getHeli112Texture(): CanvasTexture | null {
   return cachedHeli112Tex;
 }
 
+function upgradeAutomotiveMaterials(
+  root: Object3D,
+  paintColorHex: string | null,
+  paintHints: string[]
+): void {
+  const glassMat = new MeshPhysicalMaterial({
+    color: '#0e202c',
+    roughness: 0.06,
+    metalness: 0.22,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+    transparent: true,
+    opacity: 0.82,
+  });
+
+  root.traverse((obj) => {
+    const m = obj as Mesh;
+    if (!m.isMesh || !m.material) return;
+    const objLower = obj.name.toLowerCase();
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    const upgraded = mats.map((mat) => {
+      const matLower = (mat.name || '').toLowerCase();
+      if (
+        objLower.includes('glass') ||
+        objLower.includes('windshield') ||
+        objLower.includes('window') ||
+        matLower.includes('glass') ||
+        matLower.includes('window')
+      ) {
+        return glassMat;
+      }
+      if (
+        mat instanceof MeshStandardMaterial &&
+        !matLower.includes('headlight') &&
+        !matLower.includes('taillight') &&
+        !matLower.includes('beacon') &&
+        !matLower.includes('tire') &&
+        !matLower.includes('rubber') &&
+        paintHints.some((h) => matLower.includes(h))
+      ) {
+        return new MeshPhysicalMaterial({
+          color: paintColorHex ? paintColorHex : mat.color,
+          roughness: 0.22,
+          metalness: 0.35,
+          clearcoat: 0.88,
+          clearcoatRoughness: 0.12,
+          envMapIntensity: 1.3,
+        });
+      }
+      return mat;
+    });
+    m.material = upgraded.length === 1 ? upgraded[0] : upgraded;
+  });
+}
+
 export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
   const root = new Group();
   root.name = 'cinematic-family-suv';
@@ -123,6 +180,7 @@ export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
   root.add(chassisTiltGroup);
 
   const model = cloneIsolatedGLTF(suvGltf, true);
+  upgradeAutomotiveMaterials(model, null, ['pearlsilver', 'paint']);
   chassisTiltGroup.add(model);
 
   const wheelRollGroups: Object3D[] = [];
@@ -167,6 +225,7 @@ export function buildDetailedFireTruck(truckGltf: GLTF): FireTruckAssembly {
   root.name = 'cinematic-euro-fire-engine';
 
   const model = cloneIsolatedGLTF(truckGltf, true);
+  upgradeAutomotiveMaterials(model, null, ['emergencycrimson', 'paint']);
   root.add(model);
 
   const wheels: Object3D[] = [];
@@ -229,7 +288,6 @@ export function buildDetailedHelicopter(
 
   if (heliGltf) {
     const modelWrap = new Group();
-    const scale = 2.05;
     const heliScene = cloneIsolatedGLTF(heliGltf, true);
 
     let topFinObj: Object3D | null = null;
@@ -248,16 +306,19 @@ export function buildDetailedHelicopter(
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       const mapped = mats.map((mat) => {
         const name = (mat as Material).name;
+        if (name === 'HelicopterBody_White') return rescueWhiteMat;
         if (name.startsWith('HelicopterBody')) return rescueRedMat;
-        if (name.startsWith('WindsheildGasket') || name === 'Stand') return darkMetalMat;
+        if (name.startsWith('WindsheildGasket') || name === 'DarkMetal' || name === 'Stand') {
+          return darkMetalMat;
+        }
         if (name === 'Windsheild' || name === 'WindSheildDark') {
           return new MeshPhysicalMaterial({
             color: '#0d2230',
             roughness: 0.06,
-            metalness: 0.3,
+            metalness: 0.25,
             clearcoat: 1.0,
             transparent: true,
-            opacity: 0.78,
+            opacity: 0.72,
           });
         }
         return mat;
@@ -265,8 +326,6 @@ export function buildDetailedHelicopter(
       m.material = mapped.length === 1 ? mapped[0] : mapped;
     });
 
-    heliScene.position.set(-0.29, -1.08, 0.58);
-    modelWrap.scale.setScalar(scale);
     modelWrap.add(heliScene);
     root.add(modelWrap);
 
@@ -278,21 +337,20 @@ export function buildDetailedHelicopter(
       mainRotorPivot.position.copy(finWorldPos);
       fin.parent?.remove(fin);
       fin.position.set(0, 0, 0);
-      fin.scale.setScalar(scale);
       mainRotorPivot.add(fin);
 
       const blurDisc = new Mesh(
-        new RingGeometry(1.1, 5.2, 36),
+        new RingGeometry(1.5, 5.32, 40),
         new MeshStandardMaterial({
           color: '#334155',
           transparent: true,
-          opacity: 0.16,
+          opacity: 0.08,
           side: DoubleSide,
           depthWrite: false,
         })
       );
       blurDisc.rotation.x = -Math.PI / 2;
-      blurDisc.position.y = 0.04;
+      blurDisc.position.y = 0.03;
       mainRotorPivot.add(blurDisc);
       root.add(mainRotorPivot);
     }
@@ -305,27 +363,27 @@ export function buildDetailedHelicopter(
       tailRotorPivot.position.copy(fanWorldPos);
       fan.parent?.remove(fan);
       fan.position.set(0, 0, 0);
-      fan.scale.setScalar(scale);
       tailRotorPivot.add(fan);
       root.add(tailRotorPivot);
     }
 
-    // White rescue belly accent stripe + "112" emergency side markings (matching reference sheet)
+    // Flush "112" civil-defense rescue callsign badge on lower cabin flank
     const tex112 = getHeli112Texture();
-    for (const sx of [-1, 1]) {
-      const stripe = new Mesh(new CylinderGeometry(0.11, 0.11, 2.8, 8), rescueWhiteMat);
-      stripe.rotation.x = Math.PI / 2;
-      stripe.scale.set(0.35, 1.0, 0.85);
-      stripe.position.set(sx * 0.96, -0.58, 0.25);
-      root.add(stripe);
-
-      if (tex112) {
+    if (tex112) {
+      for (const sx of [-1, 1]) {
         const badge = new Mesh(
-          new PlaneGeometry(1.15, 0.43),
-          new MeshStandardMaterial({ map: tex112, transparent: true, roughness: 0.3 })
+          new PlaneGeometry(0.68, 0.255),
+          new MeshStandardMaterial({
+            map: tex112,
+            transparent: true,
+            roughness: 0.3,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+          })
         );
         badge.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
-        badge.position.set(sx * 1.04, 0.02, -0.35);
+        badge.position.set(sx * 1.055, -0.18, 0.28);
         root.add(badge);
       }
     }
@@ -335,12 +393,19 @@ export function buildDetailedHelicopter(
     root.add(hull, mainRotorPivot, tailRotorPivot);
   }
 
-  // Cable-Rigged Blender Bambi Water Bucket beneath belly
+  // Cable-Rigged Blender Bambi Water Bucket suspended from belly cargo hook (y = -0.90)
   const bucketRigGroup = new Group();
-  bucketRigGroup.position.set(0, -1.12, 0.15);
+  bucketRigGroup.position.set(0, -0.9, 0);
+  let waterSurfaceObj: Object3D | null = null;
+  let dumpValveObj: Object3D | null = null;
+  let waterFullY = 0;
   if (bucketGltf) {
     const bucket = cloneIsolatedGLTF(bucketGltf, true);
-    bucket.scale.setScalar(1.12);
+    waterSurfaceObj = bucket.getObjectByName('WaterSurface') ?? null;
+    dumpValveObj = bucket.getObjectByName('DumpValveSock') ?? null;
+    if (waterSurfaceObj) {
+      waterFullY = waterSurfaceObj.position.y;
+    }
     bucketRigGroup.add(bucket);
   }
   root.add(bucketRigGroup);
@@ -350,7 +415,10 @@ export function buildDetailedHelicopter(
     mainRotorPivot,
     tailRotorPivot,
     bucketRigGroup,
-    bellyDropOriginLocal: [0, -5.85, 0.15],
+    waterSurfaceObj,
+    dumpValveObj,
+    waterFullY,
+    bellyDropOriginLocal: [0, -3.5, 0],
   };
 }
 

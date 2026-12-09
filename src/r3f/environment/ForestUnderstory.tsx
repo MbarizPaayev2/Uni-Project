@@ -1,13 +1,14 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import {
   BufferAttribute,
   BufferGeometry,
   Color,
   DodecahedronGeometry,
   DoubleSide,
+  Group,
   InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
@@ -15,12 +16,15 @@ import {
   Quaternion,
   Vector3,
 } from 'three';
+import { compileObjectAsync } from './asyncShaderCompile';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { worldToGrid } from '@/lib/worldGrid';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
+import { useForestInitStore } from '@/store/forestInitStore';
 import { useSimulationStore } from '@/store/simulationStore';
 import { PRESET_FRACTIONS } from './forestDistribution';
 import { getForestTextures } from './proceduralTextures';
+import type { UnderstoryWorkerBuffers } from './forestWorkerTypes';
 import {
   createSeededRng,
   sampleForestDensityMask,
@@ -109,102 +113,165 @@ function buildForestPebbleGeometry(): BufferGeometry {
   return nonIndexed;
 }
 
-export interface UnderstoryItemRecord {
-  matrix: Matrix4;
-  tint: Color;
-  cellIndex: number;
-}
-
 export interface UnderstoryLayout {
-  ferns: UnderstoryItemRecord[];
-  stones: UnderstoryItemRecord[];
+  fernCount: number;
+  fernMatrices: Float32Array;
+  fernTints: Float32Array;
+  fernCellIndices: Uint16Array;
+  stoneCount: number;
+  stoneMatrices: Float32Array;
+  stoneTints: Float32Array;
   cellToFernIndices: Map<number, number[]>;
 }
 
 let cachedUnderstoryLayout: UnderstoryLayout | null = null;
 
-export function getUnderstoryLayout(): UnderstoryLayout {
+export function hasUnderstoryLayoutCached(): boolean {
+  return cachedUnderstoryLayout !== null;
+}
+
+export function clearUnderstoryLayoutCache(): void {
+  cachedUnderstoryLayout = null;
+}
+
+export async function hydrateUnderstoryIncremental(
+  bufs: UnderstoryWorkerBuffers
+): Promise<UnderstoryLayout> {
   if (cachedUnderstoryLayout) return cachedUnderstoryLayout;
 
-  const rng = createSeededRng(20261128);
-  const ferns: UnderstoryItemRecord[] = [];
-  const stones: UnderstoryItemRecord[] = [];
   const cellToFernIndices = new Map<number, number[]>();
+  const chunkSize = 6000;
+  for (let start = 0; start < bufs.fernCount; start += chunkSize) {
+    const end = Math.min(bufs.fernCount, start + chunkSize);
+    for (let i = start; i < end; i++) {
+      const cIdx = bufs.fernCellIndex[i];
+      const list = cellToFernIndices.get(cIdx);
+      if (list) list.push(i);
+      else cellToFernIndices.set(cIdx, [i]);
+    }
+    if (end < bufs.fernCount && typeof requestAnimationFrame !== 'undefined') {
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    }
+  }
+
+  cachedUnderstoryLayout = {
+    fernCount: bufs.fernCount,
+    fernMatrices: bufs.fernMatrices,
+    fernTints: bufs.fernTints,
+    fernCellIndices: bufs.fernCellIndex,
+    stoneCount: bufs.stoneCount,
+    stoneMatrices: bufs.stoneMatrices,
+    stoneTints: bufs.stoneTints,
+    cellToFernIndices,
+  };
+  return cachedUnderstoryLayout;
+}
+
+export async function generateUnderstoryChunkedFallback(): Promise<UnderstoryWorkerBuffers> {
+  const rng = createSeededRng(20261128);
+  const maxFerns = 16500;
+  const maxStones = 1800;
+
+  const fMats = new Float32Array(maxFerns * 16);
+  const fTints = new Float32Array(maxFerns * 3);
+  const fCells = new Uint16Array(maxFerns);
+  let fernCount = 0;
+
+  const sMats = new Float32Array(maxStones * 16);
+  const sTints = new Float32Array(maxStones * 3);
+  let stoneCount = 0;
 
   const pos = new Vector3();
   const quat = new Quaternion();
   const scale = new Vector3();
   const up = new Vector3(0, 1, 0);
+  const matScratch = new Matrix4();
+  const randAxis = new Vector3();
+  let tBudget = performance.now();
 
-  // Rich lush forest floor ferns + mid-height wild woodland shrubs
-  for (let i = 0; i < 36000 && ferns.length < 16500; i++) {
+  for (let i = 0; i < 36000 && fernCount < maxFerns; i++) {
     const nearCorridor = i < 10500;
     const x = nearCorridor ? (rng() - 0.5) * 560 : (rng() - 0.5) * 1880;
     const z = nearCorridor ? (rng() - 0.5) * 560 + 35 : (rng() - 0.5) * 1880;
-
     const slope = sampleTerrainSlopeDegrees(x, z);
-    if (slope > 32) continue;
-
-    const density = sampleForestDensityMask(x, z, slope);
-    if (density < 0.08) continue;
-    // Dense undergrowth thrives inside forest stands and along woodland glade edges
-    if (rng() > 0.4 + density * 0.58) continue;
-
-    const y = sampleTerrainHeight(x, z);
-    const isLargeShrub = rng() < 0.42;
-    const s = isLargeShrub ? 1.45 + rng() * 1.55 : 0.82 + rng() * 0.98;
-    pos.set(x, y - 0.06, z);
-    quat.setFromAxisAngle(up, rng() * Math.PI * 2);
-    scale.set(
-      s * (0.92 + rng() * 0.38),
-      s * (isLargeShrub ? 1.15 + rng() * 0.45 : 0.8 + rng() * 0.45),
-      s * (0.92 + rng() * 0.38)
-    );
-
-    const tone = (isLargeShrub ? 0.68 : 0.78) + rng() * 0.32;
-    const tint = new Color(tone * 0.94, tone * 1.04, tone * 0.84);
-    const cell = worldToGrid(x, z);
-    const idx = ferns.length;
-    ferns.push({
-      matrix: new Matrix4().compose(pos, quat, scale),
-      tint,
-      cellIndex: cell.cellIndex,
-    });
-
-    const list = cellToFernIndices.get(cell.cellIndex);
-    if (list) list.push(idx);
-    else cellToFernIndices.set(cell.cellIndex, [idx]);
+    if (slope <= 32) {
+      const density = sampleForestDensityMask(x, z, slope);
+      if (density >= 0.08 && rng() <= 0.4 + density * 0.58) {
+        const y = sampleTerrainHeight(x, z);
+        const isLargeShrub = rng() < 0.42;
+        const s = isLargeShrub ? 1.45 + rng() * 1.55 : 0.82 + rng() * 0.98;
+        pos.set(x, y - 0.06, z);
+        quat.setFromAxisAngle(up, rng() * Math.PI * 2);
+        scale.set(
+          s * (0.92 + rng() * 0.38),
+          s * (isLargeShrub ? 1.15 + rng() * 0.45 : 0.8 + rng() * 0.45),
+          s * (0.92 + rng() * 0.38)
+        );
+        matScratch.compose(pos, quat, scale);
+        matScratch.toArray(fMats, fernCount * 16);
+        const tone = (isLargeShrub ? 0.68 : 0.78) + rng() * 0.32;
+        fTints[fernCount * 3] = tone * 0.94;
+        fTints[fernCount * 3 + 1] = tone * 1.04;
+        fTints[fernCount * 3 + 2] = tone * 0.84;
+        fCells[fernCount] = worldToGrid(x, z).cellIndex;
+        fernCount++;
+      }
+    }
+    if ((i & 1023) === 1023 && performance.now() - tBudget >= 6.0 && typeof requestAnimationFrame !== 'undefined') {
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      tBudget = performance.now();
+    }
   }
 
-  for (let i = 0; i < 4200 && stones.length < 1800; i++) {
+  for (let i = 0; i < 4200 && stoneCount < maxStones; i++) {
     const nearCorridor = i < 1500;
     const x = nearCorridor ? (rng() - 0.5) * 460 : (rng() - 0.5) * 1860;
     const z = nearCorridor ? (rng() - 0.5) * 460 + 40 : (rng() - 0.5) * 1860;
     const slope = sampleTerrainSlopeDegrees(x, z);
     if (rng() > (slope > 15 ? 0.65 : 0.28)) continue;
-
     const y = sampleTerrainHeight(x, z);
     const s = 0.55 + rng() * 1.35;
     pos.set(x, y - 0.05, z);
-    quat.setFromAxisAngle(
-      new Vector3(rng() - 0.5, rng(), rng() - 0.5).normalize(),
-      rng() * Math.PI * 2
-    );
+    randAxis.set(rng() - 0.5, rng(), rng() - 0.5).normalize();
+    quat.setFromAxisAngle(randAxis, rng() * Math.PI * 2);
     scale.set(s, s * (0.65 + rng() * 0.45), s * (0.85 + rng() * 0.35));
+    matScratch.compose(pos, quat, scale);
+    matScratch.toArray(sMats, stoneCount * 16);
     const shade = 0.8 + rng() * 0.3;
-    stones.push({
-      matrix: new Matrix4().compose(pos, quat, scale),
-      tint: new Color(shade, shade * 0.98, shade * 0.95),
-      cellIndex: worldToGrid(x, z).cellIndex,
-    });
+    sTints[stoneCount * 3] = shade;
+    sTints[stoneCount * 3 + 1] = shade * 0.98;
+    sTints[stoneCount * 3 + 2] = shade * 0.95;
+    stoneCount++;
   }
 
-  cachedUnderstoryLayout = { ferns, stones, cellToFernIndices };
+  return {
+    fernCount,
+    fernMatrices: fMats.slice(0, fernCount * 16),
+    fernTints: fTints.slice(0, fernCount * 3),
+    fernCellIndex: fCells.slice(0, fernCount),
+    stoneCount,
+    stoneMatrices: sMats.slice(0, stoneCount * 16),
+    stoneTints: sTints.slice(0, stoneCount * 3),
+  };
+}
+
+export function getUnderstoryLayout(): UnderstoryLayout {
+  if (!cachedUnderstoryLayout) {
+    throw new Error('getUnderstoryLayout() called before async hydration');
+  }
   return cachedUnderstoryLayout;
 }
 
 export const ForestUnderstory: React.FC = () => {
+  const ready = useForestInitStore((s) => s.understoryReady && s.texturesReady && s.envReady);
+  if (!ready) return null;
+  return <ForestUnderstoryInner />;
+};
+
+const ForestUnderstoryInner: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
+  const { gl, camera, scene } = useThree();
+  const groupRef = useRef<Group | null>(null);
   const textures = useMemo(() => getForestTextures(), []);
   const layout = useMemo(() => getUnderstoryLayout(), []);
 
@@ -243,45 +310,41 @@ export const ForestUnderstory: React.FC = () => {
 
   useEffect(() => {
     const fMesh = fernRef.current;
-    if (fMesh) {
+    if (fMesh && layout.fernCount > 0) {
       if (!fMesh.instanceColor) {
         fMesh.instanceColor = new InstancedBufferAttribute(
-          new Float32Array(layout.ferns.length * 3).fill(1),
+          new Float32Array(layout.fernCount * 3).fill(1),
           3
         );
       }
-      for (let i = 0; i < layout.ferns.length; i++) {
-        fMesh.setMatrixAt(i, layout.ferns[i].matrix);
-        fMesh.setColorAt(i, layout.ferns[i].tint);
-      }
+      (fMesh.instanceMatrix.array as Float32Array).set(layout.fernMatrices);
+      (fMesh.instanceColor.array as Float32Array).set(layout.fernTints);
       fMesh.instanceMatrix.needsUpdate = true;
-      if (fMesh.instanceColor) fMesh.instanceColor.needsUpdate = true;
+      fMesh.instanceColor.needsUpdate = true;
     }
 
     const sMesh = stoneRef.current;
-    if (sMesh) {
+    if (sMesh && layout.stoneCount > 0) {
       if (!sMesh.instanceColor) {
         sMesh.instanceColor = new InstancedBufferAttribute(
-          new Float32Array(layout.stones.length * 3).fill(1),
+          new Float32Array(layout.stoneCount * 3).fill(1),
           3
         );
       }
-      for (let i = 0; i < layout.stones.length; i++) {
-        sMesh.setMatrixAt(i, layout.stones[i].matrix);
-        sMesh.setColorAt(i, layout.stones[i].tint);
-      }
+      (sMesh.instanceMatrix.array as Float32Array).set(layout.stoneMatrices);
+      (sMesh.instanceColor.array as Float32Array).set(layout.stoneTints);
       sMesh.instanceMatrix.needsUpdate = true;
-      if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
+      sMesh.instanceColor.needsUpdate = true;
     }
   }, [layout]);
 
   useEffect(() => {
     const frac = PRESET_FRACTIONS[qualityPreset];
     if (fernRef.current) {
-      fernRef.current.count = Math.floor(layout.ferns.length * frac);
+      fernRef.current.count = Math.floor(layout.fernCount * frac);
     }
     if (stoneRef.current) {
-      stoneRef.current.count = Math.floor(layout.stones.length * frac);
+      stoneRef.current.count = Math.floor(layout.stoneCount * frac);
     }
   }, [qualityPreset, layout]);
 
@@ -295,13 +358,12 @@ export const ForestUnderstory: React.FC = () => {
   useFrame(() => {
     const fMesh = fernRef.current;
     if (!fMesh || !fMesh.instanceColor) return;
+    const colArr = fMesh.instanceColor.array as Float32Array;
 
     const store = useSimulationStore.getState();
     if (store.runEpoch !== lastFernEpochRef.current) {
       lastFernEpochRef.current = store.runEpoch;
-      for (let i = 0; i < layout.ferns.length; i++) {
-        fMesh.setColorAt(i, layout.ferns[i].tint);
-      }
+      colArr.set(layout.fernTints);
       fMesh.instanceColor.needsUpdate = true;
       lastFernTexVersionRef.current = fireRuntimeState.terrainTextureVersion;
       return;
@@ -313,17 +375,35 @@ export const ForestUnderstory: React.FC = () => {
     let anyUpdated = false;
     const activeCount = fMesh.count;
     for (let i = 0; i < activeCount; i++) {
-      const f = layout.ferns[i];
-      const stage = fireRuntimeState.cellStage[f.cellIndex];
-      if (stage === 0) continue;
+      const stage = fireRuntimeState.cellStage[layout.fernCellIndices[i]];
+      const baseR = layout.fernTints[i * 3];
+      const baseG = layout.fernTints[i * 3 + 1];
+      const baseB = layout.fernTints[i * 3 + 2];
+
+      if (stage === 0) {
+        if (
+          Math.abs(colArr[i * 3] - baseR) > 0.01 ||
+          Math.abs(colArr[i * 3 + 1] - baseG) > 0.01
+        ) {
+          colArr[i * 3] = baseR;
+          colArr[i * 3 + 1] = baseG;
+          colArr[i * 3 + 2] = baseB;
+          anyUpdated = true;
+        }
+        continue;
+      }
 
       anyUpdated = true;
       if (stage === 1 || stage === 2) {
         const w = stage === 1 ? 0.35 : 0.78;
-        workFernColor.copy(f.tint).lerp(scorchFernColor, w);
-        fMesh.setColorAt(i, workFernColor);
+        workFernColor.setRGB(baseR, baseG, baseB).lerp(scorchFernColor, w);
+        colArr[i * 3] = workFernColor.r;
+        colArr[i * 3 + 1] = workFernColor.g;
+        colArr[i * 3 + 2] = workFernColor.b;
       } else {
-        fMesh.setColorAt(i, burnedFernColor);
+        colArr[i * 3] = burnedFernColor.r;
+        colArr[i * 3 + 1] = burnedFernColor.g;
+        colArr[i * 3 + 2] = burnedFernColor.b;
       }
     }
     if (anyUpdated) {
@@ -331,17 +411,32 @@ export const ForestUnderstory: React.FC = () => {
     }
   });
 
+  useEffect(() => {
+    let cancelled = false;
+    const grp = groupRef.current;
+    if (!grp) return;
+    grp.visible = false;
+    void compileObjectAsync(gl, grp, camera, scene, 4).then(() => {
+      if (cancelled || !groupRef.current) return;
+      groupRef.current.visible = true;
+      useForestInitStore.getState().markSubsystemReady('understoryGpuReady');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [gl, camera, scene, fernMat, stoneMat]);
+
   return (
-    <group name="forest-understory">
+    <group ref={groupRef} visible={false} name="forest-understory">
       <instancedMesh
         ref={fernRef}
-        args={[fernGeom, fernMat, Math.max(1, layout.ferns.length)]}
+        args={[fernGeom, fernMat, Math.max(1, layout.fernCount)]}
         receiveShadow={qualityPreset !== 'low'}
         frustumCulled={false}
       />
       <instancedMesh
         ref={stoneRef}
-        args={[stoneGeom, stoneMat, Math.max(1, layout.stones.length)]}
+        args={[stoneGeom, stoneMat, Math.max(1, layout.stoneCount)]}
         receiveShadow={qualityPreset !== 'low'}
         frustumCulled={false}
       />

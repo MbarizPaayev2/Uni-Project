@@ -5,15 +5,33 @@ import { useFrame, useThree } from '@react-three/fiber';
 import {
   BackSide,
   Color,
+  DataTexture,
   DirectionalLight,
+  EquirectangularReflectionMapping,
+  LinearFilter,
   Mesh,
   PMREMGenerator,
-  Scene,
+  RGBAFormat,
   ShaderMaterial,
-  SphereGeometry,
+  SRGBColorSpace,
+  UnsignedByteType,
   Vector3,
+  WebGLRenderer,
+  WebGLRenderTarget,
 } from 'three';
+import { useForestInitStore } from '@/store/forestInitStore';
 import { useSimulationStore } from '@/store/simulationStore';
+import { compileObjectAsync } from './asyncShaderCompile';
+
+const pmremTargetCache = new WeakMap<WebGLRenderer, WebGLRenderTarget>();
+
+export function disposeCachedPMREM(gl: WebGLRenderer): void {
+  const cached = pmremTargetCache.get(gl);
+  if (cached) {
+    cached.dispose();
+    pmremTargetCache.delete(gl);
+  }
+}
 
 // Afternoon mountain sky dome shader with soft solar scatter halo (no external HDR required)
 const SKY_VERTEX_SHADER = `
@@ -60,11 +78,81 @@ const SKY_FRAGMENT_SHADER = `
 const SUN_OFFSET: [number, number, number] = [220, 145, -140];
 const SHADOW_HALF_EXTENT = 310;
 
+function smoothstepJS(e0: number, e1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Generates a tiny 64x32 equirectangular DataTexture matching SKY_FRAGMENT_SHADER
+ * in < 0.5 ms so PMREMGenerator.fromEquirectangular avoids compiling & rendering
+ * a full offscreen Scene on the main thread.
+ */
+function createSkyEquirectangularTexture(): DataTexture {
+  const width = 64;
+  const height = 32;
+  const data = new Uint8Array(width * height * 4);
+
+  const zenith = new Color('#3d5e75');
+  const mid = new Color('#6f8f9e');
+  const horizon = new Color('#bdb090');
+  const groundHaze = new Color('#485a47');
+  const sunGlow = new Color('#ffd194');
+  const sunDir = new Vector3(...SUN_OFFSET).normalize();
+  const dir = new Vector3();
+  const col = new Color();
+
+  for (let y = 0; y < height; y++) {
+    const v = (y + 0.5) / height;
+    const lat = (v - 0.5) * Math.PI;
+    const cosLat = Math.cos(lat);
+    const sinLat = Math.sin(lat);
+
+    for (let x = 0; x < width; x++) {
+      const u = (x + 0.5) / width;
+      const lon = (u - 0.5) * Math.PI * 2;
+      dir.set(cosLat * Math.cos(lon), sinLat, cosLat * Math.sin(lon)).normalize();
+
+      const h = dir.y;
+      if (h >= 0) {
+        const t1 = smoothstepJS(0.0, 0.22, h);
+        const t2 = smoothstepJS(0.18, 0.85, h);
+        col.copy(horizon).lerp(mid, t1).lerp(zenith, t2);
+      } else {
+        col.copy(horizon).lerp(groundHaze, smoothstepJS(0.0, -0.25, h));
+      }
+
+      const sunDot = Math.max(0, dir.dot(sunDir));
+      const halo = Math.pow(sunDot, 12.0) * 0.26;
+      const disc = Math.pow(sunDot, 180.0) * 0.55;
+      col.r = Math.min(1, col.r + sunGlow.r * halo + disc);
+      col.g = Math.min(1, col.g + sunGlow.g * halo + 0.94 * disc);
+      col.b = Math.min(1, col.b + sunGlow.b * halo + 0.82 * disc);
+      col.convertLinearToSRGB();
+
+      const idx = (y * width + x) * 4;
+      data[idx] = Math.round(col.r * 255);
+      data[idx + 1] = Math.round(col.g * 255);
+      data[idx + 2] = Math.round(col.b * 255);
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new DataTexture(data, width, height, RGBAFormat, UnsignedByteType);
+  tex.mapping = EquirectangularReflectionMapping;
+  tex.magFilter = LinearFilter;
+  tex.minFilter = LinearFilter;
+  tex.colorSpace = SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export const ForestAtmosphere: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
   const { gl, scene, camera } = useThree();
 
   const sunLightRef = useRef<DirectionalLight | null>(null);
+  const skyMeshRef = useRef<Mesh | null>(null);
   const lastShadowFocusRef = useRef(new Vector3(99999, 0, 99999));
   const lookDirScratch = useMemo(() => new Vector3(), []);
   const focusScratch = useMemo(() => new Vector3(), []);
@@ -86,31 +174,104 @@ export const ForestAtmosphere: React.FC = () => {
     });
   }, []);
 
-  // Generate subtle image-based environment lighting directly from the procedural sky
+  // Wait 2 rAFs so Frame 1 finishes before queueing shader compiles onto ANGLE, then
+  // precompile PMREM shaders while Worker runs (~1.1s), eliminating GetProgramiv stalls.
   useEffect(() => {
-    const pmrem = new PMREMGenerator(gl);
-    pmrem.compileEquirectangularShader();
+    const existing = pmremTargetCache.get(gl);
+    if (existing) {
+      scene.environment = existing.texture;
+      scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+      useForestInitStore.getState().markSubsystemReady('envReady');
+      return;
+    }
 
-    const envScene = new Scene();
-    const envSkyGeo = new SphereGeometry(10, 16, 12);
-    const envMat = skyMaterial.clone();
-    const envDome = new Mesh(envSkyGeo, envMat);
-    envScene.add(envDome);
-    envScene.background = new Color('#5d777d');
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let pmrem: PMREMGenerator | null = null;
 
-    const rt = pmrem.fromScene(envScene, 0.04);
-    const prevEnv = scene.environment;
-    scene.environment = rt.texture;
-    scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        const already0 = pmremTargetCache.get(gl);
+        if (already0) {
+          scene.environment = already0.texture;
+          scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+          useForestInitStore.getState().markSubsystemReady('envReady');
+          return;
+        }
+
+        try {
+          pmrem = new PMREMGenerator(gl);
+          pmrem.compileEquirectangularShader();
+        } catch {
+          useForestInitStore.getState().markSubsystemReady('envReady');
+          return;
+        }
+
+        timerId = setTimeout(() => {
+          if (cancelled) {
+            pmrem?.dispose();
+            pmrem = null;
+            return;
+          }
+          const already = pmremTargetCache.get(gl);
+          if (already) {
+            scene.environment = already.texture;
+            scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+            pmrem?.dispose();
+            pmrem = null;
+            useForestInitStore.getState().markSubsystemReady('envReady');
+            return;
+          }
+
+          const skyDataTex = createSkyEquirectangularTexture();
+          const rt = pmrem!.fromEquirectangular(skyDataTex);
+          pmremTargetCache.set(gl, rt);
+
+          scene.environment = rt.texture;
+          scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+
+          skyDataTex.dispose();
+          pmrem?.dispose();
+          pmrem = null;
+          useForestInitStore.getState().markSubsystemReady('envReady');
+        }, 650);
+      });
+    });
 
     return () => {
-      scene.environment = prevEnv;
-      rt.dispose();
-      envSkyGeo.dispose();
-      envMat.dispose();
-      pmrem.dispose();
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      if (timerId !== null) clearTimeout(timerId);
+      pmrem?.dispose();
+      pmrem = null;
     };
-  }, [gl, scene, skyMaterial, qualityPreset]);
+  }, [gl, scene, qualityPreset]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const mesh = skyMeshRef.current;
+        if (cancelled || !mesh) return;
+        void compileObjectAsync(gl, mesh, camera, scene).then(() => {
+          if (!cancelled && skyMeshRef.current) {
+            skyMeshRef.current.visible = true;
+          }
+        });
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [gl, camera, scene, skyMaterial]);
 
   useEffect(() => {
     return () => {
@@ -179,7 +340,7 @@ export const ForestAtmosphere: React.FC = () => {
       <fogExp2 attach="fog" color="#5c6d5c" density={0.00066} />
 
       {/* Sky Dome */}
-      <mesh material={skyMaterial} scale={2600} frustumCulled={false}>
+      <mesh ref={skyMeshRef} visible={false} material={skyMaterial} scale={2600} frustumCulled={false}>
         <sphereGeometry args={[1, 32, 16]} />
       </mesh>
 

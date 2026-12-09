@@ -5,6 +5,7 @@ import { Canvas } from '@react-three/fiber';
 import { ACESFilmicToneMapping, PCFSoftShadowMap } from 'three';
 import { useSimulationStore } from '@/store/simulationStore';
 import { ForestEnvironment } from '@/r3f/environment/ForestEnvironment';
+import { ScenePointLightRig } from '@/r3f/environment/ScenePointLightRig';
 import { FireSimulationVisuals } from '@/r3f/fire/FireSimulationVisuals';
 import { CinematicDirector } from '@/r3f/cinematic/CinematicDirector';
 import { ScenarioVisuals3D } from '@/r3f/scenarios/ScenarioVisuals3D';
@@ -123,6 +124,9 @@ export function SceneCanvas({
           }}
           dpr={dpr}
           onCreated={({ gl }) => {
+            if (process.env.NODE_ENV === 'production') {
+              gl.debug.checkShaderErrors = false;
+            }
             gl.domElement.addEventListener(
               'webglcontextlost',
               (e) => {
@@ -139,6 +143,9 @@ export function SceneCanvas({
             enableOrbitControls={enableOrbitControls}
             enableZoom={enableZoom}
           />
+
+          {/* ── Constant PointLight Pool (prevents NUM_POINT_LIGHTS shader invalidation) ── */}
+          <ScenePointLightRig />
 
           {/* ── Phase 4 3D Forest Environment ── */}
           <ForestEnvironment />

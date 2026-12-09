@@ -28,7 +28,9 @@ const DROP_COUNT = 54;
 function disposeObjectTree(root: Group) {
   root.traverse((obj) => {
     if (obj instanceof Mesh) {
-      obj.geometry?.dispose();
+      if (obj.geometry && !obj.geometry.userData.__sharedGltfGeometry) {
+        obj.geometry.dispose();
+      }
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         if (m && m instanceof Material) m.dispose();

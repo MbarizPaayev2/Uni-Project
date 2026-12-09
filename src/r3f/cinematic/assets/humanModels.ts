@@ -28,6 +28,7 @@ export type HumanPoseMode =
   | 'eat_sit'
   | 'eat_sit_mat'
   | 'play_tag'
+  | 'idle_watch'
   | 'cleanup_reach'
   | 'carry_walk'
   | 'walk'
@@ -51,9 +52,13 @@ export interface HumanRig {
   handMountR: Group;
   handMountL: Group;
   backMount: Group;
+  nozzleHoseSocket?: Object3D;
+  nozzleTipSocket?: Object3D;
   nozzleTipLocal: Vector3;
   heightMeters: number;
   baseModelY: number;
+  /** Roll (rad) needed to lower upperarm from rest pose to natural side-hanging (-Y). */
+  armDropRad: number;
 }
 
 const ROLE_CONFIG: Record<
@@ -146,11 +151,15 @@ function resetAllBones(rig: HumanRig): void {
 function attachFirefighterGear(
   chestBone: Object3D | undefined,
   handRBone: Object3D | undefined,
-  headBone: Object3D | undefined
-): void {
+  headBone: Object3D | undefined,
+  lowerArmRBone: Object3D | undefined,
+  hasBuiltInHelmetScba: boolean
+): { nozzleHoseSocket?: Object3D; nozzleTipSocket?: Object3D } {
   const boneWorldScale = new Vector3(1, 1, 1);
+  let nozzleHoseSocket: Object3D | undefined;
+  let nozzleTipSocket: Object3D | undefined;
 
-  if (chestBone) {
+  if (chestBone && !hasBuiltInHelmetScba) {
     chestBone.updateMatrixWorld(true);
     chestBone.getWorldScale(boneWorldScale);
     const invS = 1 / Math.max(0.001, boneWorldScale.x);
@@ -191,7 +200,7 @@ function attachFirefighterGear(
     chestBone.add(scba);
   }
 
-  if (headBone) {
+  if (headBone && !hasBuiltInHelmetScba) {
     headBone.updateMatrixWorld(true);
     headBone.getWorldScale(boneWorldScale);
     const invS = 1 / Math.max(0.001, boneWorldScale.x);
@@ -236,18 +245,39 @@ function attachFirefighterGear(
     nozzleGroup.quaternion.copy(handWorldQ.invert());
     nozzleGroup.scale.setScalar(invS);
 
-    // Aligned along -X (right-hand T-pose axis -> aims forward along +Z when arm drops & pitches)
+    // Orient nozzle coaxial with forearm rest axis so it aims cleanly forward regardless of A-pose/T-pose
+    const forearmDir = new Vector3(-1, 0, 0);
+    if (lowerArmRBone) {
+      const pElbow = new Vector3();
+      const pHand = new Vector3();
+      lowerArmRBone.getWorldPosition(pElbow);
+      handRBone.getWorldPosition(pHand);
+      const d = pHand.sub(pElbow);
+      if (d.lengthSq() > 1e-5) forearmDir.copy(d.normalize());
+    }
+
+    const nozzleAim = new Group();
+    nozzleAim.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), forearmDir);
+
     const grip = new Mesh(new CylinderGeometry(0.024, 0.028, 0.2, 10), rubberMat);
-    grip.rotation.z = Math.PI / 2;
-    grip.position.set(-0.08, -0.02, 0.0);
+    grip.position.set(0, 0.09, 0);
 
-    const barrel = new Mesh(new CylinderGeometry(0.02, 0.032, 0.18, 12), brassMat);
-    barrel.rotation.z = Math.PI / 2;
-    barrel.position.set(-0.24, -0.02, 0.0);
+    const barrel = new Mesh(new CylinderGeometry(0.032, 0.02, 0.18, 12), brassMat);
+    barrel.position.set(0, 0.25, 0);
 
-    nozzleGroup.add(grip, barrel);
+    nozzleHoseSocket = new Object3D();
+    nozzleHoseSocket.name = 'nozzle-hose-socket';
+    nozzleHoseSocket.position.set(0, -0.02, 0);
+
+    nozzleTipSocket = new Object3D();
+    nozzleTipSocket.name = 'nozzle-tip-socket';
+    nozzleTipSocket.position.set(0, 0.35, 0);
+
+    nozzleAim.add(grip, barrel, nozzleHoseSocket, nozzleTipSocket);
+    nozzleGroup.add(nozzleAim);
     handRBone.add(nozzleGroup);
   }
+  return { nozzleHoseSocket, nozzleTipSocket };
 }
 
 export function buildCharacterRigFromGLTF(
@@ -286,7 +316,7 @@ export function buildCharacterRigFromGLTF(
         const hex = cfg.tintOverrides?.[std.name];
         if (hex && std.color) {
           std.color.set(hex);
-          if (role === 'firefighter' && std.name === 'Worker_Vest') {
+          if (role === 'firefighter' && std.name.startsWith('Worker_Vest')) {
             std.emissive = new Color('#9ec418');
             std.emissiveIntensity = 0.25;
           }
@@ -295,21 +325,61 @@ export function buildCharacterRigFromGLTF(
     });
   }
 
+  // Canonical bone name lookup supporting both Quaternius and MPFB2 game_engine skeletons
+  const MPFB_TO_CANONICAL: Record<string, string> = {
+    pelvis: 'Hips',
+    spine_01: 'Abdomen',
+    spine_02: 'Chest',
+    neck_01: 'Neck',
+    head: 'Head',
+    upperarm_l: 'UpperArmL',
+    lowerarm_l: 'LowerArmL',
+    hand_l: 'HandL',
+    upperarm_r: 'UpperArmR',
+    lowerarm_r: 'LowerArmR',
+    hand_r: 'HandR',
+    thigh_l: 'UpperLegL',
+    calf_l: 'LowerLegL',
+    foot_l: 'FootL',
+    thigh_r: 'UpperLegR',
+    calf_r: 'LowerLegR',
+    foot_r: 'FootR',
+  };
+
   // Bind every skeletal joint cleanly with world-rest inverse basis
   const bones: Record<string, BoneBindData> = {};
   model.traverse((obj) => {
     if ((obj as { isBone?: boolean }).isBone && obj.name) {
       const worldQ = new Quaternion();
       obj.getWorldQuaternion(worldQ);
-      bones[obj.name] = {
+      const bindData: BoneBindData = {
         bone: obj,
         restQuat: obj.quaternion.clone(),
         restPos: obj.position.clone(),
         worldRestQuat: worldQ,
         invWorldRestQuat: worldQ.clone().invert(),
       };
+      bones[obj.name] = bindData;
+      const canonical = MPFB_TO_CANONICAL[obj.name];
+      if (canonical && !bones[canonical]) {
+        bones[canonical] = bindData;
+      }
     }
   });
+
+  // Measure actual rest-pose upper-arm angle from downward (-Y) to calibrate A-pose vs T-pose drop
+  let armDropRad = 1.44;
+  if (bones.UpperArmR && bones.LowerArmR) {
+    const pUp = new Vector3();
+    const pLo = new Vector3();
+    bones.UpperArmR.bone.getWorldPosition(pUp);
+    bones.LowerArmR.bone.getWorldPosition(pLo);
+    const armVec = pLo.sub(pUp);
+    if (armVec.lengthSq() > 1e-5) {
+      const angleFromDown = Math.atan2(Math.abs(armVec.x), Math.max(0.001, -armVec.y));
+      armDropRad = Math.max(0.15, angleFromDown - 0.11);
+    }
+  }
 
   // Hand & Back mounts anchored onto actual skeleton bones for physical carrying
   const ws = new Vector3(1, 1, 1);
@@ -355,11 +425,18 @@ export function buildCharacterRigFromGLTF(
     root.add(backMount);
   }
 
+  const hasBuiltInGear = Boolean(
+    model.getObjectByName('FF_Helmet') || model.getObjectByName('FF_SCBABackplate')
+  );
+
+  let nozzleSockets: { nozzleHoseSocket?: Object3D; nozzleTipSocket?: Object3D } = {};
   if (role === 'firefighter') {
-    attachFirefighterGear(
+    nozzleSockets = attachFirefighterGear(
       bones.Chest?.bone,
       bones.HandR?.bone,
-      bones.Head?.bone
+      bones.Head?.bone,
+      bones.LowerArmR?.bone,
+      hasBuiltInGear
     );
   }
 
@@ -371,9 +448,12 @@ export function buildCharacterRigFromGLTF(
     handMountR,
     handMountL,
     backMount,
+    nozzleHoseSocket: nozzleSockets.nozzleHoseSocket,
+    nozzleTipSocket: nozzleSockets.nozzleTipSocket,
     nozzleTipLocal: new Vector3(0, 1.02 * (cfg.height / 1.8), 0.55),
     heightMeters: cfg.height,
     baseModelY,
+    armDropRad,
   };
 }
 
@@ -420,8 +500,8 @@ export function animateHumanRig(
   const hScale = rig.heightMeters / 1.75;
   rig.modelRoot.position.y = rig.baseModelY;
 
-  // Natural lowered resting arm angle from T-pose (+/-Z character roll)
-  const ARM_DROP = 1.44;
+  // Natural lowered resting arm angle calibrated to each skeleton's bind A/T-pose
+  const ARM_DROP = rig.armDropRad;
 
   if (pose === 'tend_bbq') {
     const breath = Math.sin(phaseSec * 1.8);
@@ -485,10 +565,10 @@ export function animateHumanRig(
     applyBoneWorldDelta(b.LowerLegL, 0.62 * reachAmt, 0, 0);
     applyBoneWorldDelta(b.UpperLegR, -0.3 * reachAmt, -0.06, -0.04);
     applyBoneWorldDelta(b.LowerLegR, 0.5 * reachAmt, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.88 * reachAmt - 0.28, 0.18, ARM_DROP + 0.04);
-    applyBoneWorldDelta(b.LowerArmR, -0.52, 0, 0);
-    applyBoneWorldDelta(b.UpperArmL, -0.8 * reachAmt - 0.25, -0.18, -ARM_DROP - 0.04);
-    applyBoneWorldDelta(b.LowerArmL, -0.52, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.54 * reachAmt - 0.14, 0.18, ARM_DROP + 0.04);
+    applyBoneWorldDelta(b.LowerArmR, -0.42, 0, 0);
+    applyBoneWorldDelta(b.UpperArmL, -0.48 * reachAmt - 0.12, -0.18, -ARM_DROP - 0.04);
+    applyBoneWorldDelta(b.LowerArmL, -0.42, 0, 0);
     return;
   }
 
@@ -508,6 +588,24 @@ export function animateHumanRig(
     applyBoneWorldDelta(b.LowerArmR, -0.62, 0, 0);
     applyBoneWorldDelta(b.UpperArmL, -0.96, -0.26, -ARM_DROP - 0.02);
     applyBoneWorldDelta(b.LowerArmL, -0.78, 0, 0);
+    return;
+  }
+
+  if (pose === 'idle_watch') {
+    const breath = Math.sin(phaseSec * 1.5);
+    const lookYaw = Math.sin(phaseSec * 0.72) * 0.24;
+    const lookPitch = 0.04 + Math.sin(phaseSec * 0.45) * 0.06;
+    applyBoneWorldDelta(b.Abdomen, 0.03 + breath * 0.014, lookYaw * 0.16, 0);
+    applyBoneWorldDelta(b.Chest, 0.04, lookYaw * 0.24, 0);
+    applyBoneWorldDelta(b.Neck, lookPitch, lookYaw * 0.48, 0);
+    applyBoneWorldDelta(b.UpperArmL, -0.08, -0.06, -ARM_DROP + 0.04);
+    applyBoneWorldDelta(b.LowerArmL, -0.22, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.1, 0.06, ARM_DROP - 0.04);
+    applyBoneWorldDelta(b.LowerArmR, -0.26, 0, 0);
+    applyBoneWorldDelta(b.UpperLegL, -0.03, 0.03, 0.03);
+    applyBoneWorldDelta(b.LowerLegL, 0.06, 0, 0);
+    applyBoneWorldDelta(b.UpperLegR, 0.03, -0.03, -0.03);
+    applyBoneWorldDelta(b.LowerLegR, 0.04, 0, 0);
     return;
   }
 
@@ -555,11 +653,11 @@ export function animateHumanRig(
   applyBoneWorldDelta(b.FootR, sOpp * 0.18, 0, 0);
 
   if (pose === 'carry_walk') {
-    // Both forearms angled cleanly upward supporting basket/cooler while walking
-    applyBoneWorldDelta(b.UpperArmL, -0.48 + sOpp * 0.08, -0.16, -ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmL, -0.95, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.52 + s * 0.08, 0.16, ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmR, -0.98, 0, 0);
+    // Left arm swings naturally while right arm hangs straight down-side so carried gear clears forearm/thigh
+    applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.55, -0.04, -ARM_DROP + 0.02);
+    applyBoneWorldDelta(b.LowerArmL, -0.28, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.05 + s * 0.04, 0.04, ARM_DROP - 0.06);
+    applyBoneWorldDelta(b.LowerArmR, -0.08, 0, 0);
   } else if (pose === 'firefighter_advance') {
     // Carrying charged attack nozzle in right arm while running
     applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.75, -0.06, -ARM_DROP);

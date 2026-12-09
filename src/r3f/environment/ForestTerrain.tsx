@@ -1,19 +1,21 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import {
   BufferAttribute,
   ClampToEdgeWrapping,
   Color,
   DataTexture,
   LinearFilter,
+  Mesh,
   MeshStandardMaterial,
   PlaneGeometry,
   RGBAFormat,
   UnsignedByteType,
   Vector2,
 } from 'three';
+import { compileObjectAsync } from './asyncShaderCompile';
 import {
   GRID_SIZE,
   TERRAIN_SKIRT_SIZE,
@@ -25,6 +27,7 @@ import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
 import type { QualityPreset } from '@/types';
+import { useForestInitStore } from '@/store/forestInitStore';
 import {
   fbm2D,
   sampleForestDensityMask,
@@ -32,16 +35,35 @@ import {
   sampleTerrainSlopeDegrees,
 } from './terrainMath';
 import { getForestTextures } from './proceduralTextures';
+import type { TerrainWorkerBuffers } from './forestWorkerTypes';
 
-const TERRAIN_SEGMENTS: Record<QualityPreset, number> = {
+export const TERRAIN_SEGMENTS: Record<QualityPreset, number> = {
   high: 180,
   medium: 128,
   low: 84,
 };
 
+let cachedTerrainBuffers: TerrainWorkerBuffers | null = null;
+
+export function hydrateTerrainBuffers(bufs: TerrainWorkerBuffers): void {
+  cachedTerrainBuffers = bufs;
+}
+
+export function clearTerrainBuffersCache(): void {
+  cachedTerrainBuffers = null;
+}
+
 export const ForestTerrain: React.FC = () => {
+  const ready = useForestInitStore((s) => s.terrainReady && s.texturesReady && s.envReady);
+  if (!ready) return null;
+  return <ForestTerrainInner />;
+};
+
+const ForestTerrainInner: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
   const segments = TERRAIN_SEGMENTS[qualityPreset];
+  const { gl, camera, scene } = useThree();
+  const meshRef = useRef<Mesh | null>(null);
 
   const textures = useMemo(() => getForestTextures(), []);
   const normalScale = useMemo(() => new Vector2(0.7, 0.7), []);
@@ -154,12 +176,26 @@ export const ForestTerrain: React.FC = () => {
            float wetSampleCached = 0.0;
            vec2 gUv = (vTerrainWorldPos.xz + uWorldHalf) / (uWorldHalf * 2.0);
            if (gUv.x > 0.0 && gUv.x < 1.0 && gUv.y > 0.0 && gUv.y < 1.0) {
-             // Organic perimeter noise eliminates 20m cell corners cleanly
-             vec2 edgeWarp = vec2(
-               tNoise(vTerrainWorldPos.xz * 0.085 + vec2(4.2, 1.7)) - 0.5,
-               tNoise(vTerrainWorldPos.xz * 0.085 + vec2(-3.1, 8.9)) - 0.5
-             ) * 0.011;
-             burnSampleCached = texture2D(uBurnMap, clamp(gUv + edgeWarp, 0.002, 0.998));
+             // 2-octave FBM domain warp + rotated 5-tap blur kernel dissolves 20m grid corners completely
+             vec2 edgeWarp = (
+               vec2(
+                 tNoise(vTerrainWorldPos.xz * 0.042 + vec2(4.2, 1.7)) - 0.5,
+                 tNoise(vTerrainWorldPos.xz * 0.042 + vec2(-3.1, 8.9)) - 0.5
+               ) * 0.65 +
+               vec2(
+                 tNoise(vTerrainWorldPos.xz * 0.13 - vec2(6.4, 2.3)) - 0.5,
+                 tNoise(vTerrainWorldPos.xz * 0.13 + vec2(9.1, -4.8)) - 0.5
+               ) * 0.35
+             ) * 0.018;
+             vec2 bUv = gUv + edgeWarp;
+             float kr = 0.0085;
+             burnSampleCached = (
+               texture2D(uBurnMap, clamp(bUv, 0.002, 0.998)) * 2.0 +
+               texture2D(uBurnMap, clamp(bUv + vec2(kr * 0.86, kr * 0.5), 0.002, 0.998)) +
+               texture2D(uBurnMap, clamp(bUv + vec2(-kr * 0.86, kr * 0.5), 0.002, 0.998)) +
+               texture2D(uBurnMap, clamp(bUv + vec2(kr * 0.5, -kr * 0.86), 0.002, 0.998)) +
+               texture2D(uBurnMap, clamp(bUv + vec2(-kr * 0.5, -kr * 0.86), 0.002, 0.998))
+             ) / 6.0;
              vec4 scenSample = texture2D(uScenarioMap, clamp(gUv + edgeWarp * 0.45, 0.002, 0.998));
              wetSampleCached = scenSample.g;
 
@@ -175,7 +211,7 @@ export const ForestTerrain: React.FC = () => {
              vec3 ashSpeck = vec3(0.16, 0.155, 0.15);
              float ashMask = smoothstep(0.62, 0.88, nMicro) * 0.55;
              vec3 finalBurnGround = mix(charSoil, ashSpeck, ashMask);
-             diffuseColor.rgb = mix(diffuseColor.rgb, finalBurnGround, smoothstep(0.05, 0.82, burnChar));
+             diffuseColor.rgb = mix(diffuseColor.rgb, finalBurnGround, smoothstep(0.14, 0.86, burnChar + (nMicro - 0.5) * 0.14));
 
              // Excavated bare mineral earth firebreak containment trench + dark berm lip
              float fbRaw = scenSample.r;
@@ -196,14 +232,15 @@ export const ForestTerrain: React.FC = () => {
           `#include <emissivemap_fragment>
            float coalGlow = burnSampleCached.r * clamp(1.0 - wetSampleCached * 1.15, 0.0, 1.0);
            if (coalGlow > 0.05) {
-             // Crisp narrow charcoal coal seams & glowing cinder specks (no spotted blobs)
-             float ridgeNoise = 1.0 - abs(tNoise(vTerrainWorldPos.xz * 0.85) * 2.0 - 1.0);
-             float fineCrack = pow(clamp(ridgeNoise, 0.0, 1.0), 4.5);
-             float pulse = 0.72 + 0.28 * sin(uFireTime * 5.2 + vTerrainWorldPos.x * 0.5 + vTerrainWorldPos.z * 0.4);
-             vec3 deepEmber = vec3(0.68, 0.11, 0.008);
-             vec3 brightCinder = vec3(1.0, 0.42, 0.04);
-             vec3 emberCol = mix(deepEmber, brightCinder, fineCrack);
-             totalEmissiveRadiance += emberCol * pow(coalGlow, 1.35) * (0.08 + fineCrack * 0.82) * pulse;
+             // High-frequency pine-needle & twig cinder specks localized at the active coal front (no lava rings)
+             float fineBed = tNoise(vTerrainWorldPos.xz * 4.8) * tNoise(vTerrainWorldPos.xz * 9.4 + vec2(3.7, -5.1));
+             float cinderSpecks = smoothstep(0.26, 0.72, fineBed);
+             float emberBed = pow(clamp(tNoise(vTerrainWorldPos.xz * 1.85), 0.0, 1.0), 2.2);
+             float pulse = 0.74 + 0.26 * sin(uFireTime * 5.2 + vTerrainWorldPos.x * 0.65 + vTerrainWorldPos.z * 0.55);
+             vec3 deepCharCoal = vec3(0.42, 0.06, 0.004);
+             vec3 hotCinder = vec3(1.0, 0.36, 0.03);
+             vec3 emberCol = mix(deepCharCoal, hotCinder, cinderSpecks);
+             totalEmissiveRadiance += emberCol * pow(coalGlow, 1.45) * (0.04 + emberBed * 0.16 + cinderSpecks * 0.78) * pulse;
            }`
         );
     };
@@ -234,6 +271,23 @@ export const ForestTerrain: React.FC = () => {
     geom.rotateX(-Math.PI / 2);
 
     const pos = geom.getAttribute('position') as BufferAttribute;
+    if (
+      cachedTerrainBuffers &&
+      cachedTerrainBuffers.segments === segments &&
+      cachedTerrainBuffers.heights.length === pos.count
+    ) {
+      const hArr = cachedTerrainBuffers.heights;
+      for (let i = 0; i < pos.count; i++) {
+        pos.setY(i, hArr[i]);
+      }
+      geom.setAttribute(
+        'color',
+        new BufferAttribute(new Float32Array(cachedTerrainBuffers.colors), 3)
+      );
+      geom.computeVertexNormals();
+      return geom;
+    }
+
     const colors = new Float32Array(pos.count * 3);
 
     const canopyDuff = new Color('#413c26');
@@ -286,6 +340,21 @@ export const ForestTerrain: React.FC = () => {
       geometry.dispose();
     };
   }, [geometry]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    mesh.visible = false;
+    void compileObjectAsync(gl, mesh, camera, scene).then(() => {
+      if (cancelled || !meshRef.current) return;
+      meshRef.current.visible = true;
+      useForestInitStore.getState().markSubsystemReady('terrainGpuReady');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [gl, camera, scene, terrainMaterial, geometry]);
 
   useFrame((_, delta) => {
     const store = useSimulationStore.getState();
@@ -379,6 +448,8 @@ export const ForestTerrain: React.FC = () => {
 
   return (
     <mesh
+      ref={meshRef}
+      visible={false}
       geometry={geometry}
       material={terrainMaterial}
       receiveShadow={qualityPreset !== 'low'}

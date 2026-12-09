@@ -10,15 +10,26 @@ import {
   Mesh,
   MeshStandardMaterial,
   Object3D,
-  PointLight,
   TubeGeometry,
   Vector3,
 } from 'three';
-import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import {
+  STATION_POS,
+  STATION_YAW_RAD,
+  sampleTerrainHeight,
+} from '@/r3f/environment/terrainMath';
 import { worldToGrid } from '@/lib/worldGrid';
-import { useCinematicStore } from '@/store/cinematicStore';
+import {
+  CINEMATIC_TOTAL_DURATION,
+  useCinematicStore,
+} from '@/store/cinematicStore';
+import { useForestInitStore } from '@/store/forestInitStore';
+import { compileObjectAsync } from '@/r3f/environment/asyncShaderCompile';
+import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
+import { scenePointLights } from '@/r3f/environment/ScenePointLightRig';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useSimulationStore } from '@/store/simulationStore';
+import { loadCinematicGLTF } from './assets/assetLoader';
 import {
   buildCampSiteAssembly,
   buildDirtRoadGeometry,
@@ -33,6 +44,11 @@ import {
   loadAllVehicleFleet,
   type LoadedVehicleFleet,
 } from './assets/vehicleModels';
+import {
+  loadMountainStation,
+  type MountainStationAssembly,
+} from './assets/stationModels';
+import { evaluateFamilyNavigation } from './characterNavigation';
 import { CinematicAudioEngine } from './cinematicAudio';
 import { CinematicEffects } from './CinematicEffects';
 import {
@@ -45,6 +61,7 @@ import {
   EMBER_LANDING_POS,
   evaluateCinematicCamera,
   evaluateCinematicStory,
+  evaluateHelicopterPose,
   PICNIC_CENTER_X,
   PICNIC_CENTER_Z,
   SUV_PARKED_POS,
@@ -54,7 +71,7 @@ import {
 function disposeHierarchy(root: Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as Mesh;
-    if (mesh.geometry) {
+    if (mesh.geometry && !mesh.geometry.userData.__sharedGltfGeometry) {
       mesh.geometry.dispose();
     }
     if (mesh.material) {
@@ -80,13 +97,15 @@ interface MountedStageAssets {
   camp: CampSiteAssembly;
   fleet: LoadedVehicleFleet;
   roster: LoadedHumanRoster;
+  station: MountainStationAssembly | null;
   hoseMeshes: Mesh[];
   hoseMat: MeshStandardMaterial;
 }
 
 export const CinematicDirector: React.FC = () => {
   const status = useCinematicStore((s) => s.status);
-  const { camera } = useThree();
+  const forestReady = useForestInitStore((s) => s.phase === 'ready');
+  const { camera, gl, scene } = useThree();
 
   const stageGroupRef = useRef<Group | null>(null);
   const roadMeshRef = useRef<Mesh | null>(null);
@@ -109,7 +128,6 @@ export const CinematicDirector: React.FC = () => {
     new Vector3(),
     new Vector3(),
   ]);
-  const beaconLightRef = useRef<PointLight | null>(null);
 
   // Rolling odometer state & live simulation sync guards
   const prevCarPosRef = useRef<Vector3 | null>(null);
@@ -117,23 +135,55 @@ export const CinematicDirector: React.FC = () => {
   const prevTruckPosRef = useRef<[Vector3 | null, Vector3 | null]>([null, null]);
   const truckRollAngleRef = useRef<[number, number]>([0, 0]);
   const lastElapsedRef = useRef<number>(0);
+  const lastStoreSyncMsRef = useRef<number>(0);
+  const lastSyncedStoreSecRef = useRef<number>(0);
   const liveFireStartedRef = useRef<boolean>(false);
-  const heliDropDispatchedRef = useRef<boolean>(false);
+  const heliDropCountRef = useRef<number>(0);
+  const aftermathExtinguishedRef = useRef<boolean>(false);
   const lastHoseSuppressRef = useRef<number>(0);
   const dryGrassBaseCol = useMemo(() => new Color('#c29b45'), []);
   const dryGrassScorchCol = useMemo(() => new Color('#633b14'), []);
   const dryGrassCharCol = useMemo(() => new Color('#191512'), []);
   const scratchDir1 = useMemo(() => new Vector3(), []);
   const scratchDir2 = useMemo(() => new Vector3(), []);
+  const scratchAheadOut = useMemo(() => new Vector3(), []);
+  const scratchHandPos = useMemo(() => new Vector3(), []);
+  const scratchRightVec = useMemo(() => new Vector3(), []);
+  const scratchFwdVec = useMemo(() => new Vector3(), []);
 
-  // Driving curves following terrain-grounded dirt track cleanly
-  const suvRoadCurve = useMemo(
+  // Arrival & 3-point K-turn SUV curves following terrain-grounded dirt track seamlessly
+  const suvArriveCurve = useMemo(
+    () =>
+      new CatmullRomCurve3([
+        new Vector3(-36.0, 0, 185.0),
+        new Vector3(-25.0, 0, 149.0),
+        new Vector3(-16.5, 0, 124.0),
+        new Vector3(-9.6, 0, 106.4),
+        new Vector3(SUV_PARKED_POS[0], 0, SUV_PARKED_POS[2]),
+      ]),
+    []
+  );
+
+  const suvReverseCurve = useMemo(
     () =>
       new CatmullRomCurve3([
         new Vector3(SUV_PARKED_POS[0], 0, SUV_PARKED_POS[2]),
-        new Vector3(-16.5, 0, 124),
-        new Vector3(-25.0, 0, 149),
-        new Vector3(-36.0, 0, 185),
+        new Vector3(-9.6, 0, 106.4),
+        new Vector3(-7.8, 0, 109.8),
+        new Vector3(-5.0, 0, 111.4),
+      ]),
+    []
+  );
+
+  const suvExitCurve = useMemo(
+    () =>
+      new CatmullRomCurve3([
+        new Vector3(-5.0, 0, 111.4),
+        new Vector3(-8.6, 0, 109.5),
+        new Vector3(-14.2, 0, 114.8),
+        new Vector3(-19.2, 0, 128.5),
+        new Vector3(-25.5, 0, 149.0),
+        new Vector3(-36.0, 0, 185.0),
       ]),
     []
   );
@@ -162,6 +212,28 @@ export const CinematicDirector: React.FC = () => {
 
   useEffect(() => {
     if (status !== 'PLAYING') return;
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = false;
+    }
+    const urls = [
+      '/models/mountain_station.glb',
+      '/models/family_suv.glb',
+      '/models/fire_engine.glb',
+      '/models/helicopter.gltf',
+      '/models/bambi_bucket.glb',
+      '/models/father.glb',
+      '/models/mother.glb',
+      '/models/son.glb',
+      '/models/daughter.glb',
+      '/models/firefighter.glb',
+    ];
+    urls.forEach((u) => {
+      void loadCinematicGLTF(u);
+    });
+  }, [status]);
+
+  useEffect(() => {
+    if (status !== 'PLAYING' || !forestReady) return;
     const group = stageGroupRef.current;
     if (!group) return;
 
@@ -171,20 +243,29 @@ export const CinematicDirector: React.FC = () => {
     prevTruckPosRef.current = [null, null];
     truckRollAngleRef.current = [0, 0];
     lastElapsedRef.current = 0;
+    elapsedRef.current = 0;
+    lastStoreSyncMsRef.current = 0;
+    lastSyncedStoreSecRef.current = 0;
     liveFireStartedRef.current = false;
-    heliDropDispatchedRef.current = false;
+    heliDropCountRef.current = 0;
+    aftermathExtinguishedRef.current = false;
     lastHoseSuppressRef.current = 0;
     resetCinematicFireSync();
 
-    // Mount dirt road immediately for frame 0 drone panorama
-    const roadGeo = buildDirtRoadGeometry();
+    // Mount dirt road immediately (hidden until async shader compile completes)
+    const terrainSegs = TERRAIN_SEGMENTS[useSimulationStore.getState().qualityPreset];
+    const roadGeo = buildDirtRoadGeometry(terrainSegs);
     const roadMat = new MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.95,
       metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     const roadMesh = new Mesh(roadGeo, roadMat);
     roadMesh.receiveShadow = true;
+    roadMesh.visible = false;
     roadMeshRef.current = roadMesh;
     group.add(roadMesh);
 
@@ -196,28 +277,58 @@ export const CinematicDirector: React.FC = () => {
     camera.position.set(...initCam.pos);
     camera.lookAt(...initCam.target);
 
-    // Load all verified GLTF/GLB assets cleanly in parallel
-    void Promise.all([
-      buildCampSiteAssembly(
+    // Staggered asset loading + KHR_parallel_shader_compile warmup across waves
+    const yieldMs = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+
+    void (async () => {
+      await compileObjectAsync(gl, roadMesh, camera, scene);
+      if (cancelled || !group) return;
+      roadMesh.visible = true;
+
+      await yieldMs(120);
+      if (cancelled || !group) return;
+
+      const camp = await buildCampSiteAssembly(
         PICNIC_CENTER_X,
         PICNIC_CENTER_Z,
         CAMPFIRE_POS[0],
         CAMPFIRE_POS[2],
         EMBER_LANDING_POS[0],
         EMBER_LANDING_POS[2]
-      ),
-      loadAllVehicleFleet(),
-      loadAllCharacterRigs(),
-    ]).then(([camp, fleet, roster]) => {
+      );
+      if (!cancelled && group) {
+        await compileObjectAsync(gl, camp.root, camera, scene);
+      }
       if (cancelled || !group) {
         disposeHierarchy(camp.root);
         camp.blanketTex.dispose();
-        if (fleet) {
-          disposeHierarchy(fleet.suv.root);
-          disposeHierarchy(fleet.truck1.root);
-          disposeHierarchy(fleet.truck2.root);
-          disposeHierarchy(fleet.heli.root);
+        return;
+      }
+
+      await yieldMs(90);
+      if (cancelled || !group) {
+        disposeHierarchy(camp.root);
+        camp.blanketTex.dispose();
+        return;
+      }
+
+      const roster = await loadAllCharacterRigs();
+      if (roster && !cancelled && group) {
+        await compileObjectAsync(gl, roster.father.root, camera, scene);
+        await compileObjectAsync(gl, roster.mother.root, camera, scene);
+        await compileObjectAsync(gl, roster.son.root, camera, scene);
+        await compileObjectAsync(gl, roster.daughter.root, camera, scene);
+        for (const ff of roster.firefighters) {
+          if (cancelled) break;
+          await compileObjectAsync(gl, ff.root, camera, scene);
         }
+      }
+      if (cancelled || !group || !roster) {
+        disposeHierarchy(camp.root);
+        camp.blanketTex.dispose();
         if (roster) {
           disposeHierarchy(roster.father.root);
           disposeHierarchy(roster.mother.root);
@@ -228,7 +339,52 @@ export const CinematicDirector: React.FC = () => {
         return;
       }
 
-      if (!fleet || !roster) return;
+      await yieldMs(90);
+      if (cancelled || !group) {
+        disposeHierarchy(camp.root);
+        camp.blanketTex.dispose();
+        disposeHierarchy(roster.father.root);
+        disposeHierarchy(roster.mother.root);
+        disposeHierarchy(roster.son.root);
+        disposeHierarchy(roster.daughter.root);
+        roster.firefighters.forEach((f) => disposeHierarchy(f.root));
+        return;
+      }
+
+      const [fleet, station] = await Promise.all([
+        loadAllVehicleFleet(),
+        loadMountainStation(),
+      ]);
+      if (fleet && !cancelled && group) {
+        await compileObjectAsync(gl, fleet.suv.root, camera, scene);
+        await compileObjectAsync(gl, fleet.truck1.root, camera, scene);
+        await compileObjectAsync(gl, fleet.truck2.root, camera, scene);
+        await compileObjectAsync(gl, fleet.heli.root, camera, scene);
+      }
+      if (station && !cancelled && group) {
+        const stY = sampleTerrainHeight(STATION_POS[0], STATION_POS[1]);
+        station.root.position.set(STATION_POS[0], stY, STATION_POS[1]);
+        station.root.rotation.y = STATION_YAW_RAD;
+        station.root.visible = true;
+        await compileObjectAsync(gl, station.root, camera, scene);
+      }
+      if (cancelled || !group || !fleet) {
+        disposeHierarchy(camp.root);
+        camp.blanketTex.dispose();
+        disposeHierarchy(roster.father.root);
+        disposeHierarchy(roster.mother.root);
+        disposeHierarchy(roster.son.root);
+        disposeHierarchy(roster.daughter.root);
+        roster.firefighters.forEach((f) => disposeHierarchy(f.root));
+        if (fleet) {
+          disposeHierarchy(fleet.suv.root);
+          disposeHierarchy(fleet.truck1.root);
+          disposeHierarchy(fleet.truck2.root);
+          disposeHierarchy(fleet.heli.root);
+        }
+        if (station) disposeHierarchy(station.root);
+        return;
+      }
 
       const hoseMat = new MeshStandardMaterial({ color: '#18181b', roughness: 0.72 });
       const ffFinalSpots: Array<[number, number]> = [
@@ -236,31 +392,95 @@ export const CinematicDirector: React.FC = () => {
         [2.0, 91.8],
         [5.0, 93.0],
       ];
+      const ffSprayTargets: Array<[number, number]> = [
+        [10.5, 80.5],
+        [14.0, 77.5],
+        [17.5, 81.5],
+      ];
       const hoseMeshes: Mesh[] = [];
       for (let i = 0; i < roster.firefighters.length; i++) {
+        const ff = roster.firefighters[i];
         const [fx, fz] = ffFinalSpots[i];
+        const [sTx, sTz] = ffSprayTargets[i];
         const fy = sampleTerrainHeight(fx, fz);
+
+        // Evaluate exact right-hand nozzle rear coupling world position in attack stance
+        ff.root.position.set(fx, fy, fz);
+        ff.root.lookAt(sTx, fy, sTz);
+        animateHumanRig(ff, 'firefighter_hose', 170 + i * 0.4);
+        ff.root.updateMatrixWorld(true);
+        const couplingPos = new Vector3();
+        (ff.nozzleHoseSocket ?? ff.handMountR).getWorldPosition(couplingPos);
+
         const tx = -9.8;
         const tz = 100.8;
-        const midX = (tx + fx) * 0.5 + (i - 1) * 1.4;
-        const midZ = (tz + fz) * 0.5 + 1.2;
+        const dx = sTx - fx;
+        const dz = sTz - fz;
+        const dLen = Math.hypot(dx, dz) || 1;
+        const fwdX = dx / dLen;
+        const fwdZ = dz / dLen;
+        const rightX = -fwdZ;
+        const rightZ = fwdX;
+
+        const midX = (tx + fx) * 0.5 + (i - 1) * 1.1;
+        const midZ = (tz + fz) * 0.5 + 1.8;
+        const heelX = fx - fwdX * 0.95 + rightX * 0.55;
+        const heelZ = fz - fwdZ * 0.95 + rightZ * 0.55;
+        const hipX = fx - fwdX * 0.22 + rightX * 0.42;
+        const hipZ = fz - fwdZ * 0.22 + rightZ * 0.42;
+
         const curve = new CatmullRomCurve3([
           new Vector3(tx, sampleTerrainHeight(tx, tz) + 0.9, tz),
-          new Vector3(midX, sampleTerrainHeight(midX, midZ) + 0.35, midZ),
-          new Vector3(fx + 0.2, fy + 0.9, fz),
+          new Vector3(midX, sampleTerrainHeight(midX, midZ) + 0.06, midZ),
+          new Vector3(heelX, sampleTerrainHeight(heelX, heelZ) + 0.05, heelZ),
+          new Vector3(hipX, fy + 0.68, hipZ),
+          couplingPos,
         ]);
-        const hose = new Mesh(new TubeGeometry(curve, 18, 0.042, 7, false), hoseMat);
+        const hose = new Mesh(new TubeGeometry(curve, 28, 0.036, 7, false), hoseMat);
         hose.castShadow = true;
         hose.visible = false;
         hoseMeshes.push(hose);
         group.add(hose);
       }
+      if (hoseMeshes[0]) {
+        await compileObjectAsync(gl, hoseMeshes[0], camera, scene);
+      }
+      if (cancelled || !group) {
+        hoseMeshes.forEach((h) => {
+          group.remove(h);
+          disposeHierarchy(h);
+        });
+        disposeHierarchy(camp.root);
+        camp.blanketTex.dispose();
+        disposeHierarchy(roster.father.root);
+        disposeHierarchy(roster.mother.root);
+        disposeHierarchy(roster.son.root);
+        disposeHierarchy(roster.daughter.root);
+        roster.firefighters.forEach((f) => disposeHierarchy(f.root));
+        disposeHierarchy(fleet.suv.root);
+        disposeHierarchy(fleet.truck1.root);
+        disposeHierarchy(fleet.truck2.root);
+        disposeHierarchy(fleet.heli.root);
+        if (station) disposeHierarchy(station.root);
+        return;
+      }
+
+      // Keep off-act models hidden on mount so GPU never draws them during Act 1
+      fleet.suv.root.visible = false;
+      fleet.truck1.root.visible = false;
+      fleet.truck2.root.visible = false;
+      fleet.heli.root.visible = false;
+      roster.father.root.visible = false;
+      roster.mother.root.visible = false;
+      roster.son.root.visible = false;
+      roster.daughter.root.visible = false;
 
       group.add(camp.root);
       group.add(fleet.suv.root);
       group.add(fleet.truck1.root);
       group.add(fleet.truck2.root);
       group.add(fleet.heli.root);
+      if (station) group.add(station.root);
       group.add(roster.father.root);
       group.add(roster.mother.root);
       group.add(roster.son.root);
@@ -270,11 +490,20 @@ export const CinematicDirector: React.FC = () => {
         group.add(f.root);
       });
 
-      stageRef.current = { camp, fleet, roster, hoseMeshes, hoseMat };
-    });
+      stageRef.current = { camp, fleet, roster, station, hoseMeshes, hoseMat };
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = true;
+      }
+    })();
 
     return () => {
       cancelled = true;
+      if (typeof window !== 'undefined') {
+        (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = false;
+      }
+      if (scenePointLights.beaconLight) {
+        scenePointLights.beaconLight.intensity = 0;
+      }
       audio.dispose();
       audioRef.current = null;
 
@@ -293,6 +522,7 @@ export const CinematicDirector: React.FC = () => {
           st.fleet.truck1.root,
           st.fleet.truck2.root,
           st.fleet.heli.root,
+          ...(st.station ? [st.station.root] : []),
           st.roster.father.root,
           st.roster.mother.root,
           st.roster.son.root,
@@ -306,6 +536,7 @@ export const CinematicDirector: React.FC = () => {
         disposeHierarchy(st.fleet.truck1.root);
         disposeHierarchy(st.fleet.truck2.root);
         disposeHierarchy(st.fleet.heli.root);
+        if (st.station) disposeHierarchy(st.station.root);
         disposeHierarchy(st.roster.father.root);
         disposeHierarchy(st.roster.mother.root);
         disposeHierarchy(st.roster.son.root);
@@ -314,32 +545,77 @@ export const CinematicDirector: React.FC = () => {
         st.hoseMeshes.forEach((h) => disposeHierarchy(h));
       }
     };
-  }, [status, camera]);
+  }, [status, forestReady, camera, gl, scene]);
 
   useFrame((_, delta) => {
     const store = useCinematicStore.getState();
     if (store.status !== 'PLAYING') return;
 
-    store.tickIntro(delta);
-    const { elapsedSec: t, isMuted, volume } = useCinematicStore.getState();
+    // Gate cinematic timeline cleanly until Worker/incremental forest prerequisites are ready
+    if (useForestInitStore.getState().phase !== 'ready') {
+      const initPose = evaluateCinematicCamera(0);
+      camera.position.set(...initPose.pos);
+      camera.lookAt(...initPose.target);
+      return;
+    }
+
+    // Detect external seek (cinematic:seek) without triggering 60Hz Zustand writes
+    if (Math.abs(store.elapsedSec - lastSyncedStoreSecRef.current) > 0.25) {
+      elapsedRef.current = store.elapsedSec;
+      lastSyncedStoreSecRef.current = store.elapsedSec;
+    } else {
+      const clampedDt = Math.max(0, Math.min(0.08, delta));
+      elapsedRef.current += clampedDt;
+    }
+
+    if (elapsedRef.current >= CINEMATIC_TOTAL_DURATION) {
+      store.completeIntro();
+      return;
+    }
+
+    const t = elapsedRef.current;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Throttle React overlay updates to 10Hz (every 100ms) instead of 60Hz
+    if (nowMs - lastStoreSyncMsRef.current >= 100) {
+      lastStoreSyncMsRef.current = nowMs;
+      lastSyncedStoreSecRef.current = t;
+      store.setElapsedSec(t);
+    }
+
+    const { isMuted, volume } = store;
     const jumpDetected = Math.abs(t - lastElapsedRef.current) > 1.8;
     lastElapsedRef.current = t;
-    elapsedRef.current = t;
     const story = evaluateCinematicStory(t);
     storyRef.current = story;
 
     // 0. Synchronize Real FireSimulationEngine (Web Worker in live playback, deterministic scrub on seek)
     if (jumpDetected) {
+      prevCarPosRef.current = null;
+      prevTruckPosRef.current = [null, null];
       scrubRealSimulationToTime(t);
+      audioRef.current?.resetForSeek(t);
       liveFireStartedRef.current = t >= 105.5;
-      heliDropDispatchedRef.current = t >= 164.0;
+      heliDropCountRef.current = t >= 166.0 ? 3 : 0;
+      aftermathExtinguishedRef.current = t >= 175.8;
     } else if (t >= 105.5 && !liveFireStartedRef.current) {
       liveFireStartedRef.current = true;
       startLiveCinematicFire();
     } else if (t < 105.0 && liveFireStartedRef.current) {
       liveFireStartedRef.current = false;
-      heliDropDispatchedRef.current = false;
+      heliDropCountRef.current = 0;
+      aftermathExtinguishedRef.current = false;
       resetCinematicFireSync();
+    }
+
+    // Live playback Act 7 mop-up: extinguish any remaining active hotspots & pause worker cleanly
+    if (!jumpDetected && t >= 175.8 && !aftermathExtinguishedRef.current && liveFireStartedRef.current) {
+      aftermathExtinguishedRef.current = true;
+      const simStore = useSimulationStore.getState();
+      for (const c of fireRuntimeState.clusters) {
+        const cg = worldToGrid(c.worldX, c.worldZ);
+        simStore.enqueueWaterSuppress(cg.col, cg.row, 6, 1.0);
+      }
+      simStore.pauseSimulation();
     }
 
     // 1. Always update smooth drone/crane/tracking camera
@@ -360,10 +636,21 @@ export const CinematicDirector: React.FC = () => {
     const stage = stageRef.current;
     if (!stage) return;
 
-    const { camp, fleet, roster, hoseMeshes } = stage;
+    const { camp, fleet, roster, station, hoseMeshes } = stage;
 
-    // 3. Campfire Coal Glow, Tent & BBQ Lid/Meat Visibility
+    if (station) {
+      station.towerBeaconMat.emissiveIntensity = story.stationDispatchActive
+        ? Math.sin(t * 9.0) > 0
+          ? 4.8
+          : 0.8
+        : 1.4 + Math.sin(t * 2.5) * 0.6;
+      station.padBeaconMat.emissiveIntensity =
+        story.stationDispatchActive || (t >= 153.0 && t <= 183.0) ? 3.2 : 0.7;
+    }
+
+    // 3. Campfire Coal Glow, Tent & Portable BBQ Visibility (only unpacked during Act 2-3!)
     camp.bbqCoalMat.emissiveIntensity = 1.45 * story.campfireLevel;
+    camp.grillGroup.visible = story.setupStageT > 0.28 && story.familyDepartureT < 0.72;
     camp.meatGroup.visible = story.bbqActiveT > 0.05 && story.cleanupStageT < 0.35;
     if (camp.bbqLidPivot) {
       camp.bbqLidPivot.rotation.x = -0.95;
@@ -399,9 +686,9 @@ export const CinematicDirector: React.FC = () => {
       camp.dryGrassMat.color.copy(dryGrassBaseCol);
     }
 
-    // 4. Collectible Picnic Plates, Bottles, Pans, Pots -> Into Basket & Cooler!
+    // 4. Collectible Picnic Plates, Bottles, Pans, Pots -> Unpacked in Act 2, Packed in Act 3!
     for (const item of camp.collectibles) {
-      if (t >= item.collectEndT) {
+      if (story.setupStageT < 0.72 || t >= item.collectEndT) {
         item.group.visible = false;
         continue;
       }
@@ -417,10 +704,10 @@ export const CinematicDirector: React.FC = () => {
             : camp.coolerGroup.position;
         item.group.position.set(
           lerp(item.restPos.x, target.x, u),
-          lerp(item.restPos.y, target.y + 0.25, u) + Math.sin(u * Math.PI) * 0.32,
+          lerp(item.restPos.y, target.y + 0.18, u) + Math.sin(u * Math.PI) * 0.14,
           lerp(item.restPos.z, target.z, u)
         );
-        item.group.scale.setScalar(Math.max(0.15, 1 - u * 0.72));
+        item.group.scale.setScalar(Math.max(0.12, 1 - u * 0.78));
       }
     }
 
@@ -444,265 +731,218 @@ export const CinematicDirector: React.FC = () => {
     roster.daughter.root.visible = famVis;
 
     const dep = story.familyDepartureT;
-    const carReadyPosX = SUV_PARKED_POS[0] + 1.45;
-    const carReadyPosZ = SUV_PARKED_POS[2];
+
+    const attachPropToSocket = (
+      prop: Group,
+      targetParent: Object3D,
+      lx: number,
+      ly: number,
+      lz: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ) => {
+      if (prop.parent !== targetParent) {
+        targetParent.add(prop);
+      }
+      prop.position.set(lx, ly, lz);
+      prop.rotation.set(rx, ry, rz);
+      prop.scale.setScalar(1);
+    };
+
+    const attachHangingPropToHand = (
+      prop: Group,
+      handMount: Object3D,
+      carrierRoot: Object3D,
+      dropY: number,
+      outwardX: number
+    ) => {
+      if (prop.parent !== camp.root) {
+        camp.root.add(prop);
+      }
+      carrierRoot.updateMatrixWorld(true);
+      handMount.getWorldPosition(scratchHandPos);
+      scratchRightVec.set(-1, 0, 0).applyQuaternion(carrierRoot.quaternion);
+      scratchRightVec.y = 0;
+      if (scratchRightVec.lengthSq() > 1e-5) scratchRightVec.normalize();
+      scratchFwdVec.set(0, 0, 1).applyQuaternion(carrierRoot.quaternion);
+      const carrierYaw = Math.atan2(scratchFwdVec.x, scratchFwdVec.z);
+      prop.position.set(
+        scratchHandPos.x + scratchRightVec.x * outwardX,
+        scratchHandPos.y - dropY,
+        scratchHandPos.z + scratchRightVec.z * outwardX
+      );
+      prop.rotation.set(0, carrierYaw + Math.PI / 2, 0);
+      prop.scale.setScalar(1);
+    };
 
     if (famVis) {
-      const cleanup = story.cleanupStageT;
-      const arriveU = smooth(story.setupStageT);
       const matX = PICNIC_CENTER_X + 0.72;
       const matZ = PICNIC_CENTER_Z + 0.95;
-
-      // ── Father: Exits SUV Tailgate -> Grills at Kettle BBQ -> collects Cooler & loads Trunk ──
-      const grillStandX = CAMPFIRE_POS[0] - 1.92;
-      const grillStandZ = CAMPFIRE_POS[2] + 0.85;
       const coolerX = camp.tablePos[0] + 0.95;
       const coolerZ = camp.tablePos[2] + 0.52;
-
-      if (arriveU < 0.98) {
-        const fx = lerp(carReadyPosX - 0.15, grillStandX, arriveU);
-        const fz = lerp(carReadyPosZ - 1.25, grillStandZ, arriveU);
-        roster.father.root.position.set(fx, sampleTerrainHeight(fx, fz), fz);
-        roster.father.root.lookAt(grillStandX, roster.father.root.position.y, grillStandZ);
-        animateHumanRig(roster.father, 'carry_walk', t);
-      } else if (cleanup < 0.02) {
-        roster.father.root.position.set(
-          grillStandX,
-          sampleTerrainHeight(grillStandX, grillStandZ),
-          grillStandZ
-        );
-        roster.father.root.lookAt(CAMPFIRE_POS[0] - 1.38, roster.father.root.position.y, CAMPFIRE_POS[2] + 0.55);
-        animateHumanRig(roster.father, 'tend_bbq', t);
-      } else if (dep < 0.02) {
-        const walkToCooler = smooth(cleanup * 1.45);
-        const fx = lerp(grillStandX, coolerX + 0.36, walkToCooler);
-        const fz = lerp(grillStandZ, coolerZ + 0.18, walkToCooler);
-        roster.father.root.position.set(fx, sampleTerrainHeight(fx, fz), fz);
-        roster.father.root.lookAt(coolerX, roster.father.root.position.y, coolerZ);
-        animateHumanRig(
-          roster.father,
-          walkToCooler < 0.78 ? 'walk' : 'cleanup_reach',
-          t,
-          walkToCooler >= 0.78 ? 0.8 : 0
-        );
-      } else {
-        const boardIn = smooth(Math.max(0, (dep - 0.82) / 0.18));
-        const fx = lerp(coolerX + 0.36, carReadyPosX - 0.15 - boardIn * 0.45, dep);
-        const fz = lerp(coolerZ + 0.18, carReadyPosZ - 1.25, dep);
-        roster.father.root.position.set(fx, sampleTerrainHeight(fx, fz), fz);
-        roster.father.root.lookAt(SUV_PARKED_POS[0], roster.father.root.position.y, carReadyPosZ - 1.25);
-        animateHumanRig(roster.father, 'carry_walk', t);
-      }
-
-      // Cooler tracked directly with Father's hands during unload & cleanup!
-      camp.coolerGroup.visible = arriveU > 0.08 && dep < 0.88;
-      if (arriveU < 0.98) {
-        camp.coolerGroup.position.set(
-          roster.father.root.position.x - 0.3,
-          roster.father.root.position.y + 0.72,
-          roster.father.root.position.z - 0.1
-        );
-      } else if (dep > 0.02) {
-        camp.coolerGroup.position.set(
-          roster.father.root.position.x - 0.35,
-          roster.father.root.position.y + 0.72,
-          roster.father.root.position.z - 0.15
-        );
-      } else {
-        camp.coolerGroup.position.set(coolerX, sampleTerrainHeight(coolerX, coolerZ), coolerZ);
-      }
-
-      // ── Mother: Exits SUV -> Seated at Chair/Table -> gathers Plates & Basket -> Car ──
-      const chair0 = camp.chairSeatPositions[0];
       const basketHomeX = matX - 0.55;
       const basketHomeZ = matZ - 0.25;
-      if (arriveU < 0.98) {
-        const mx = lerp(carReadyPosX, chair0[0] + 0.08, arriveU);
-        const mz = lerp(carReadyPosZ + 0.25, chair0[2], arriveU);
-        roster.mother.root.position.set(mx, sampleTerrainHeight(mx, mz), mz);
-        roster.mother.root.lookAt(chair0[0], roster.mother.root.position.y, chair0[2]);
-        animateHumanRig(roster.mother, 'carry_walk', t + 0.15);
-      } else if (cleanup < 0.02) {
-        roster.mother.root.position.set(chair0[0] + 0.08, chair0[1], chair0[2]);
-        roster.mother.root.lookAt(camp.tablePos[0], chair0[1], camp.tablePos[2]);
-        animateHumanRig(roster.mother, 'eat_sit', t);
-      } else if (dep < 0.02) {
-        const toBasket = smooth(Math.max(0, (cleanup - 0.42) / 0.58));
-        const mx = lerp(chair0[0] + 0.08, basketHomeX + 0.28, toBasket);
-        const mz = lerp(chair0[2], basketHomeZ + 0.28, toBasket);
-        roster.mother.root.position.set(mx, sampleTerrainHeight(mx, mz), mz);
-        roster.mother.root.lookAt(
-          toBasket < 0.3 ? camp.tablePos[0] : basketHomeX,
-          roster.mother.root.position.y,
-          toBasket < 0.3 ? camp.tablePos[2] : basketHomeZ
-        );
-        animateHumanRig(roster.mother, toBasket > 0.15 && toBasket < 0.75 ? 'walk' : 'cleanup_reach', t, 0.72);
-      } else {
-        const boardIn = smooth(Math.max(0, (dep - 0.82) / 0.18));
-        const mx = lerp(basketHomeX + 0.28, carReadyPosX - boardIn * 0.45, dep);
-        const mz = lerp(basketHomeZ + 0.28, carReadyPosZ + 0.25, dep);
-        roster.mother.root.position.set(mx, sampleTerrainHeight(mx, mz), mz);
-        roster.mother.root.lookAt(SUV_PARKED_POS[0], roster.mother.root.position.y, SUV_PARKED_POS[2]);
-        animateHumanRig(roster.mother, 'carry_walk', t);
-      }
-
-      camp.basketGroup.visible = arriveU > 0.08 && dep < 0.88;
-      if (arriveU < 0.98) {
-        camp.basketGroup.position.set(
-          roster.mother.root.position.x - 0.25,
-          roster.mother.root.position.y + 0.78,
-          roster.mother.root.position.z
-        );
-      } else if (dep > 0.02) {
-        camp.basketGroup.position.set(
-          roster.mother.root.position.x - 0.25,
-          roster.mother.root.position.y + 0.78,
-          roster.mother.root.position.z
-        );
-      } else {
-        camp.basketGroup.position.set(basketHomeX, sampleTerrainHeight(basketHomeX, basketHomeZ), basketHomeZ);
-      }
-
-      // ── Son: Exits SUV -> Plays near clearing edge -> grabs Backpack -> Car ──
-      const playEnd = Math.max(45.0, Math.min(60.0, t));
-      const playPhase = playEnd * 0.85;
-      const sPlayX = PICNIC_CENTER_X + 2.6 + Math.cos(playPhase) * 1.65;
-      const sPlayZ = PICNIC_CENTER_Z + 2.6 + Math.sin(playPhase) * 1.3;
       const packX = matX + 0.82;
       const packZ = matZ + 0.4;
-
-      if (arriveU < 0.98) {
-        const sx = lerp(carReadyPosX, sPlayX, arriveU);
-        const sz = lerp(carReadyPosZ - 0.55, sPlayZ, arriveU);
-        roster.son.root.position.set(sx, sampleTerrainHeight(sx, sz), sz);
-        roster.son.root.lookAt(sPlayX, roster.son.root.position.y, sPlayZ);
-        animateHumanRig(roster.son, 'carry_walk', t + 0.25);
-      } else if (cleanup < 0.02) {
-        roster.son.root.position.set(sPlayX, sampleTerrainHeight(sPlayX, sPlayZ), sPlayZ);
-        roster.son.root.rotation.y = Math.atan2(-Math.sin(playPhase) * 1.65, Math.cos(playPhase) * 1.3);
-        animateHumanRig(roster.son, 'play_tag', t);
-      } else if (dep < 0.02) {
-        const toPack = smooth(cleanup * 1.35);
-        const sx = lerp(sPlayX, packX + 0.28, toPack);
-        const sz = lerp(sPlayZ, packZ + 0.2, toPack);
-        roster.son.root.position.set(sx, sampleTerrainHeight(sx, sz), sz);
-        roster.son.root.lookAt(packX, roster.son.root.position.y, packZ);
-        animateHumanRig(roster.son, toPack < 0.75 ? 'walk' : 'cleanup_reach', t, 0.78);
-      } else {
-        const boardIn = smooth(Math.max(0, (dep - 0.82) / 0.18));
-        const sx = lerp(packX + 0.28, carReadyPosX - boardIn * 0.45, dep);
-        const sz = lerp(packZ + 0.2, carReadyPosZ - 0.55, dep);
-        roster.son.root.position.set(sx, sampleTerrainHeight(sx, sz), sz);
-        roster.son.root.lookAt(SUV_PARKED_POS[0], roster.son.root.position.y, SUV_PARKED_POS[2]);
-        animateHumanRig(roster.son, 'carry_walk', t + 0.25);
-      }
-
-      camp.backpackGroup.visible = arriveU > 0.08 && dep < 0.88;
-      if (arriveU < 0.98) {
-        camp.backpackGroup.position.set(
-          roster.son.root.position.x + 0.14,
-          roster.son.root.position.y + 0.68,
-          roster.son.root.position.z + 0.14
-        );
-      } else if (dep > 0.02) {
-        camp.backpackGroup.position.set(
-          roster.son.root.position.x + 0.14,
-          roster.son.root.position.y + 0.68,
-          roster.son.root.position.z + 0.14
-        );
-      } else {
-        camp.backpackGroup.position.set(packX, sampleTerrainHeight(packX, packZ), packZ);
-      }
-
-      // ── Daughter: Exits SUV -> Seated on Checkered Mat -> cleans pack -> Car ──
-      const dMatX = matX - 0.08;
-      const dMatZ = matZ + 0.36;
       const smallPackX = camp.tablePos[0] - 0.52;
       const smallPackZ = camp.tablePos[2] + 0.62;
 
-      if (arriveU < 0.98) {
-        const dx = lerp(carReadyPosX, dMatX, arriveU);
-        const dz = lerp(carReadyPosZ + 0.8, dMatZ, arriveU);
-        roster.daughter.root.position.set(dx, sampleTerrainHeight(dx, dz), dz);
-        roster.daughter.root.lookAt(dMatX, roster.daughter.root.position.y, dMatZ);
-        animateHumanRig(roster.daughter, 'carry_walk', t + 0.35);
-      } else if (cleanup < 0.02) {
-        roster.daughter.root.position.set(dMatX, sampleTerrainHeight(dMatX, dMatZ), dMatZ);
-        roster.daughter.root.lookAt(matX, roster.daughter.root.position.y, matZ - 0.2);
-        animateHumanRig(roster.daughter, 'eat_sit_mat', t + 0.4);
-      } else if (dep < 0.02) {
-        const toSmallPack = smooth(Math.max(0, (cleanup - 0.35) / 0.65));
-        const dx = lerp(dMatX, smallPackX + 0.26, toSmallPack);
-        const dz = lerp(dMatZ, smallPackZ + 0.2, toSmallPack);
-        roster.daughter.root.position.set(dx, sampleTerrainHeight(dx, dz), dz);
-        roster.daughter.root.lookAt(smallPackX, roster.daughter.root.position.y, smallPackZ);
-        animateHumanRig(
-          roster.daughter,
-          toSmallPack > 0.18 && toSmallPack < 0.72 ? 'walk' : 'cleanup_reach',
-          t + 0.5,
-          0.74
-        );
+      const nav = evaluateFamilyNavigation(t, story, camp.chairSeatPositions[0]);
+
+      const applyCharacterNav = (
+        rig: typeof roster.father,
+        n: (typeof nav)['father']
+      ) => {
+        const y = sampleTerrainHeight(n.x, n.z);
+        rig.root.position.set(n.x, y, n.z);
+        rig.root.lookAt(n.lookX, y, n.lookZ);
+        animateHumanRig(rig, n.pose, n.stridePhase, n.reach);
+      };
+
+      applyCharacterNav(roster.father, nav.father);
+      camp.coolerGroup.visible = dep < 0.88;
+      if (nav.father.carryProp) {
+        attachHangingPropToHand(camp.coolerGroup, roster.father.handMountR, roster.father.root, 0.42, 0.11);
       } else {
-        const boardIn = smooth(Math.max(0, (dep - 0.82) / 0.18));
-        const dx = lerp(smallPackX + 0.26, carReadyPosX - boardIn * 0.45, dep);
-        const dz = lerp(smallPackZ + 0.2, carReadyPosZ + 0.8, dep);
-        roster.daughter.root.position.set(dx, sampleTerrainHeight(dx, dz), dz);
-        roster.daughter.root.lookAt(SUV_PARKED_POS[0], roster.daughter.root.position.y, SUV_PARKED_POS[2]);
-        animateHumanRig(roster.daughter, 'carry_walk', t + 0.55);
+        attachPropToSocket(
+          camp.coolerGroup,
+          camp.root,
+          coolerX,
+          sampleTerrainHeight(coolerX, coolerZ),
+          coolerZ
+        );
       }
 
-      camp.backpackSmallGroup.visible = arriveU > 0.08 && dep < 0.88;
-      if (arriveU < 0.98 || dep > 0.02) {
-        camp.backpackSmallGroup.position.set(
-          roster.daughter.root.position.x + 0.1,
-          roster.daughter.root.position.y + 0.58,
-          roster.daughter.root.position.z + 0.12
-        );
+      applyCharacterNav(roster.mother, nav.mother);
+      camp.basketGroup.visible = dep < 0.88;
+      if (nav.mother.carryProp) {
+        attachHangingPropToHand(camp.basketGroup, roster.mother.handMountR, roster.mother.root, 0.40, 0.10);
       } else {
-        camp.backpackSmallGroup.position.set(smallPackX, sampleTerrainHeight(smallPackX, smallPackZ), smallPackZ);
+        attachPropToSocket(
+          camp.basketGroup,
+          camp.root,
+          basketHomeX,
+          sampleTerrainHeight(basketHomeX, basketHomeZ),
+          basketHomeZ
+        );
+      }
+
+      applyCharacterNav(roster.son, nav.son);
+      camp.backpackGroup.visible = dep < 0.88;
+      if (nav.son.carryProp) {
+        attachPropToSocket(camp.backpackGroup, roster.son.backMount, 0, -0.22, -0.17, 0, Math.PI, 0);
+      } else {
+        attachPropToSocket(
+          camp.backpackGroup,
+          camp.root,
+          packX,
+          sampleTerrainHeight(packX, packZ),
+          packZ,
+          0,
+          -0.65,
+          0
+        );
+      }
+
+      applyCharacterNav(roster.daughter, nav.daughter);
+      camp.backpackSmallGroup.visible = dep < 0.88;
+      if (nav.daughter.carryProp) {
+        attachPropToSocket(camp.backpackSmallGroup, roster.daughter.backMount, 0, -0.18, -0.15, 0, Math.PI, 0);
+      } else {
+        attachPropToSocket(
+          camp.backpackSmallGroup,
+          camp.root,
+          smallPackX,
+          sampleTerrainHeight(smallPackX, smallPackZ),
+          smallPackZ,
+          0,
+          0.45,
+          0
+        );
       }
     } else {
+      if (camp.coolerGroup.parent !== camp.root) camp.root.add(camp.coolerGroup);
+      if (camp.basketGroup.parent !== camp.root) camp.root.add(camp.basketGroup);
+      if (camp.backpackGroup.parent !== camp.root) camp.root.add(camp.backpackGroup);
+      if (camp.backpackSmallGroup.parent !== camp.root) camp.root.add(camp.backpackSmallGroup);
       camp.coolerGroup.visible = false;
       camp.basketGroup.visible = false;
       camp.backpackGroup.visible = false;
       camp.backpackSmallGroup.visible = false;
     }
 
-    // 6. Family SUV Arrival, Parking, Doors/Tailgate & Departure Wheel Spin
+    // 6. Family SUV Arrival, Parking, Doors/Tailgate & 3-Point K-Turn Departure
     fleet.suv.root.visible = story.suvVisible;
     if (story.suvVisible) {
       let p: Vector3;
       let pAhead: Vector3;
       let pNextTurn: Vector3;
       let moving = false;
+      let rollSign = 1;
+      let steerOverride: number | null = null;
 
       if (story.carDepartureT > 0.002) {
-        const u = Math.pow(story.carDepartureT, 1.35);
-        p = suvRoadCurve.getPoint(u);
-        pAhead = suvRoadCurve.getPoint(Math.min(1, u + 0.02));
-        pNextTurn = suvRoadCurve.getPoint(Math.min(1, u + 0.06));
-        moving = true;
+        const depT = story.carDepartureT;
+        if (depT < 0.36) {
+          // Phase A: Smooth reverse arc backing to K-turn apex while steering tail right -> nose swings left
+          const uRev = smooth(depT / 0.36);
+          p = suvReverseCurve.getPoint(uRev);
+          const pRevAhead = suvReverseCurve.getPoint(Math.min(1, uRev + 0.03));
+          const pRevPrev = suvReverseCurve.getPoint(Math.max(0, uRev - 0.03));
+          const tangentVec = uRev < 0.96
+            ? scratchAheadOut.subVectors(pRevAhead, p)
+            : scratchAheadOut.subVectors(p, pRevPrev);
+          pAhead = scratchDir1.copy(p).sub(tangentVec);
+          pNextTurn = pAhead;
+          moving = true;
+          rollSign = -1;
+          steerOverride = lerp(-0.28, -0.36, Math.sin(uRev * Math.PI * 0.5));
+        } else if (depT < 0.43) {
+          // Phase B: Brief gear-shift stop at K-turn apex counter-steering wheels left for exit drive
+          const shiftU = smooth((depT - 0.36) / 0.07);
+          p = suvReverseCurve.getPoint(1);
+          const pRevPrev = suvReverseCurve.getPoint(0.97);
+          pAhead = scratchAheadOut.copy(p).multiplyScalar(2).sub(pRevPrev);
+          pNextTurn = pAhead;
+          moving = false;
+          steerOverride = lerp(-0.36, 0.36, shiftU);
+        } else {
+          // Phase C: Smooth forward exit acceleration down dirt forest track
+          const uFwd = Math.pow((depT - 0.43) / 0.57, 1.35);
+          p = suvExitCurve.getPoint(uFwd);
+          pAhead = suvExitCurve.getPoint(Math.min(1, uFwd + 0.025));
+          pNextTurn = suvExitCurve.getPoint(Math.min(1, uFwd + 0.07));
+          moving = true;
+          rollSign = 1;
+        }
       } else if (story.carArrivalT < 0.998) {
-        const uIn = 1 - smooth(story.carArrivalT);
-        p = suvRoadCurve.getPoint(uIn);
-        pAhead = suvRoadCurve.getPoint(Math.max(0, uIn - 0.02));
-        pNextTurn = suvRoadCurve.getPoint(Math.max(0, uIn - 0.06));
+        const uIn = smooth(story.carArrivalT);
+        p = suvArriveCurve.getPoint(uIn);
+        pAhead = suvArriveCurve.getPoint(Math.min(1, uIn + 0.02));
+        pNextTurn = suvArriveCurve.getPoint(Math.min(1, uIn + 0.06));
         moving = true;
+        rollSign = 1;
       } else {
-        p = suvRoadCurve.getPoint(0);
-        pAhead = suvRoadCurve.getPoint(0.02);
-        pNextTurn = suvRoadCurve.getPoint(0.06);
+        // Parked facing North-Northeast along arrival heading — seamlessly matches reverse start!
+        p = suvReverseCurve.getPoint(0);
+        const pBack = suvReverseCurve.getPoint(0.03);
+        pAhead = scratchAheadOut.copy(p).multiplyScalar(2).sub(pBack);
+        pNextTurn = pAhead;
       }
 
       p.y = sampleTerrainHeight(p.x, p.z);
       fleet.suv.root.position.copy(p);
       fleet.suv.root.lookAt(pAhead.x, sampleTerrainHeight(pAhead.x, pAhead.z), pAhead.z);
 
-      const dir1 = scratchDir1.subVectors(pAhead, p).normalize();
-      const dir2 = scratchDir2.subVectors(pNextTurn, pAhead).normalize();
-      const steerYaw = moving
-        ? Math.max(-0.38, Math.min(0.38, (dir1.x * dir2.z - dir1.z * dir2.x) * -3.5))
-        : 0;
+      let steerYaw = 0;
+      if (steerOverride !== null) {
+        steerYaw = steerOverride;
+      } else if (moving) {
+        const dir1 = scratchDir1.subVectors(pAhead, p).normalize();
+        const dir2 = scratchDir2.subVectors(pNextTurn, pAhead).normalize();
+        steerYaw = Math.max(-0.38, Math.min(0.38, (dir1.x * dir2.z - dir1.z * dir2.x) * -3.5));
+      }
       for (const pivot of fleet.suv.frontSteerPivots) {
         pivot.rotation.y = steerYaw;
       }
@@ -710,7 +950,7 @@ export const CinematicDirector: React.FC = () => {
       if (prevCarPosRef.current) {
         const dist = p.distanceTo(prevCarPosRef.current);
         if (dist < 4.0) {
-          carRollAngleRef.current += dist / fleet.suv.wheelRadius;
+          carRollAngleRef.current += (dist / fleet.suv.wheelRadius) * rollSign;
         }
       } else {
         prevCarPosRef.current = new Vector3();
@@ -743,64 +983,63 @@ export const CinematicDirector: React.FC = () => {
       fleet.suv.chassisTiltGroup.rotation.x = accelTilt;
     }
 
-    // 7. Aerodynamic Firefighting Helicopter Flight, Centered Rotor Spin & Pendulum Bucket
-    fleet.heli.root.visible = story.heliActive;
-    if (story.heliActive) {
-      let hx = 14.5;
-      let hy = 36.0;
-      let hz = 74.0;
-      let pitch = 0;
-      let yaw = -Math.PI * 0.65;
-      let roll = 0;
+    // 7. Aerodynamic Firefighting Helicopter Flight (Mountain Helipad Origin), Spool & Empty-Tank Bucket
+    const heliPose = evaluateHelicopterPose(t);
+    fleet.heli.root.visible = heliPose.visible;
+    if (heliPose.visible) {
+      const [hx, hy, hz] = heliPose.pos;
+      fleet.heli.root.position.set(hx, hy, hz);
+      fleet.heli.root.rotation.set(heliPose.pitch, heliPose.yaw, heliPose.roll);
+      heliPosRef.current.set(hx, hy, hz);
+      prevHeliPosRef.current.copy(heliPosRef.current);
+      heliSpeedRatioRef.current = heliPose.speedRatio;
 
-      if (t < 161.5) {
-        const u = Math.min(1, Math.max(0, (t - 157.0) / 4.5));
-        const e = u * (2 - u);
-        hx = lerp(95, 14.5, e);
-        hz = lerp(10, 75.0, e);
-        hy = sampleTerrainHeight(hx, hz) + lerp(44, 34.0, e);
-        pitch = 0.14 * (1 - e * 0.65);
-        roll = 0.2 * Math.sin(u * Math.PI);
-        yaw = Math.atan2(14.5 - 95, 75 - 10);
-      } else if (t < 167.0) {
-        const u = (t - 161.5) / 5.5;
-        hx = 14.5 - u * 3.0;
-        hz = 75.0 - u * 4.0;
-        hy = sampleTerrainHeight(hx, hz) + 34.0 + Math.sin(t * 2.2) * 0.42;
-        pitch = 0.025;
-        roll = 0.04;
-        yaw = -Math.PI * 0.55 - u * 0.22;
+      fleet.heli.mainRotorPivot.rotation.y += delta * 28 * heliPose.rotorRPMScale;
+      fleet.heli.tailRotorPivot.rotation.x += delta * 54 * heliPose.rotorRPMScale;
 
-        if (story.waterDropT >= 0.32 && !heliDropDispatchedRef.current && !jumpDetected) {
-          heliDropDispatchedRef.current = true;
-          const g = worldToGrid(hx, hz);
-          useSimulationStore.getState().enqueueWaterSuppress(g.col, g.row, 5, 0.92);
-          fireRuntimeState.pushWaterBurst(hx, sampleTerrainHeight(hx, hz), hz, 12.0);
-        }
-      } else {
-        const u = Math.min(1, (t - 167.0) / 15.0);
-        hx = 11.5 - u * 75;
-        hz = 71.0 - u * 130;
-        hy = sampleTerrainHeight(hx, hz) + 36 + u * 32;
-        pitch = 0.11;
-        roll = -0.14 * Math.sin(u * Math.PI);
-        yaw = Math.atan2(-75, -130);
+      // Bambi bucket drains cleanly during drop [162.0..165.6s] and remains visibly empty afterward
+      const wsObj = fleet.heli.waterSurfaceObj;
+      if (wsObj) {
+        wsObj.visible = story.bucketFillLevel > 0.02;
+        wsObj.position.y = lerp(
+          fleet.heli.waterFullY - 0.55,
+          fleet.heli.waterFullY,
+          story.bucketFillLevel
+        );
+        const surfScale = Math.max(0.28, Math.sqrt(story.bucketFillLevel));
+        wsObj.scale.set(surfScale, 1, surfScale);
+      }
+      const dvObj = fleet.heli.dumpValveObj;
+      if (dvObj) {
+        const vs = 1 + story.dumpValveOpen * 0.22;
+        dvObj.scale.set(vs, 1 + story.dumpValveOpen * 0.42, vs);
       }
 
-      fleet.heli.root.position.set(hx, hy, hz);
-      fleet.heli.root.rotation.set(pitch, yaw, roll);
-      heliPosRef.current.set(hx, hy, hz);
-
-      const moveDist = heliPosRef.current.distanceTo(prevHeliPosRef.current);
-      prevHeliPosRef.current.copy(heliPosRef.current);
-      heliSpeedRatioRef.current = Math.min(1, moveDist / Math.max(0.001, delta * 28));
-
-      fleet.heli.mainRotorPivot.rotation.y += delta * 28;
-      fleet.heli.tailRotorPivot.rotation.x += delta * 54;
-      // Pendulum cable bucket lags naturally against airframe motion and levels cleanly on hover/drop
+      // Pendulum cable bucket hangs still on helipad and lags aerodynamically in flight
       fleet.heli.bucketRigGroup.rotation.x =
-        -pitch * 0.85 - heliSpeedRatioRef.current * 0.22 + Math.sin(t * 2.8) * 0.035;
-      fleet.heli.bucketRigGroup.rotation.z = -roll * 0.55;
+        -heliPose.pitch * 0.85 -
+        heliSpeedRatioRef.current * 0.22 +
+        Math.sin(t * 2.8) * 0.035 * heliPose.rotorRPMScale;
+      fleet.heli.bucketRigGroup.rotation.z = -heliPose.roll * 0.55;
+
+      // Dispatch 3 staggered live aerial drops targeting actual active fire clusters
+      if (story.waterDropT > 0.01 && !jumpDetected) {
+        const dropThresholds = [0.22, 0.5, 0.78];
+        const nextDropIdx = heliDropCountRef.current;
+        if (nextDropIdx < dropThresholds.length && story.waterDropT >= dropThresholds[nextDropIdx]) {
+          heliDropCountRef.current = nextDropIdx + 1;
+          const simStore = useSimulationStore.getState();
+          const cluster =
+            fireRuntimeState.clusters[
+              nextDropIdx % Math.max(1, fireRuntimeState.clusters.length)
+            ];
+          const dropX = cluster ? cluster.worldX : hx;
+          const dropZ = cluster ? cluster.worldZ : hz;
+          const g = worldToGrid(dropX, dropZ);
+          simStore.enqueueWaterSuppress(g.col, g.row, 5, 0.94);
+          fireRuntimeState.pushWaterBurst(dropX, sampleTerrainHeight(dropX, dropZ), dropZ, 12.0);
+        }
+      }
     }
 
     // 8. Euro Fire Engine Convoy Driving, Cab Doors & Ground Crew Hose Deployment
@@ -856,21 +1095,21 @@ export const CinematicDirector: React.FC = () => {
       fleet.truck2.beaconRedMat.emissiveIntensity = strobe ? 0.2 : 2.4;
       fleet.truck2.beaconBlueMat.emissiveIntensity = strobe ? 2.4 : 0.2;
 
-      if (beaconLightRef.current) {
-        beaconLightRef.current.position.set(p1.x, p1.y + 4.2, p1.z);
-        beaconLightRef.current.color.set(strobe ? '#ef4444' : '#3b82f6');
-        beaconLightRef.current.intensity = 4.8;
+      if (scenePointLights.beaconLight) {
+        scenePointLights.beaconLight.position.set(p1.x, p1.y + 4.2, p1.z);
+        scenePointLights.beaconLight.color.set(strobe ? '#ef4444' : '#3b82f6');
+        scenePointLights.beaconLight.intensity = 4.8;
       }
-    } else if (beaconLightRef.current) {
-      beaconLightRef.current.intensity = 0;
+    } else if (scenePointLights.beaconLight) {
+      scenePointLights.beaconLight.intensity = 0;
     }
 
-    // 9. Rigged Firefighters Sprinting Out from Engine 1 -> Bracing with Pressurized Hoses
+    // 9. Rigged Firefighters Sprinting Out from BOTH Engines -> Hoses -> Inspect -> Board Back
     const crewsVis = story.groundCrewsActive;
     const crewStartSpots: Array<[number, number]> = [
-      [-10.2, 102.2],
-      [-10.8, 104.2],
-      [-11.2, 106.0],
+      [-10.2, 102.2], // Exits Truck 1
+      [-10.8, 104.2], // Exits Truck 1
+      [-13.4, 113.5], // Exits Truck 2
     ];
     const crewFinalSpots: Array<[number, number]> = [
       [-1.0, 93.0],
@@ -883,16 +1122,27 @@ export const CinematicDirector: React.FC = () => {
       [17.5, 81.5],
     ];
 
+    // Show hoses ONLY when firefighters have arrived on the line & before mop-up inspection
     hoseMeshes.forEach((h) => {
-      h.visible = crewsVis && story.crewAdvanceT > 0.72 && story.crewInspectT < 0.25;
+      h.visible = crewsVis && story.crewAdvanceT >= 0.94 && story.crewInspectT < 0.15;
     });
 
     if (crewsVis && story.hoseStreamLevel > 0.25 && !jumpDetected && t - lastHoseSuppressRef.current > 0.45) {
       lastHoseSuppressRef.current = t;
-      for (const [tx, tz] of sprayTargets) {
-        const g = worldToGrid(tx, tz);
-        useSimulationStore.getState().enqueueWaterSuppress(g.col, g.row, 2, 0.48);
-        fireRuntimeState.pushWaterBurst(tx, sampleTerrainHeight(tx, tz), tz, 4.5);
+      const simStore = useSimulationStore.getState();
+      const liveClusters = fireRuntimeState.clusters.slice(0, 3);
+      if (liveClusters.length > 0) {
+        for (const c of liveClusters) {
+          const g = worldToGrid(c.worldX, c.worldZ);
+          simStore.enqueueWaterSuppress(g.col, g.row, 4, 0.85);
+          fireRuntimeState.pushWaterBurst(c.worldX, sampleTerrainHeight(c.worldX, c.worldZ), c.worldZ, 5.5);
+        }
+      } else {
+        for (const [tx, tz] of sprayTargets) {
+          const g = worldToGrid(tx, tz);
+          simStore.enqueueWaterSuppress(g.col, g.row, 3, 0.65);
+          fireRuntimeState.pushWaterBurst(tx, sampleTerrainHeight(tx, tz), tz, 4.5);
+        }
       }
     }
 
@@ -902,26 +1152,49 @@ export const CinematicDirector: React.FC = () => {
 
       const adv = smooth(story.crewAdvanceT);
       const insp = smooth(story.crewInspectT);
-      const baseX = lerp(crewStartSpots[idx][0], crewFinalSpots[idx][0], adv);
-      const baseZ = lerp(crewStartSpots[idx][1], crewFinalSpots[idx][1], adv);
-      const fx = lerp(baseX, sprayTargets[idx][0] - 2.0, insp * 0.45);
-      const fz = lerp(baseZ, sprayTargets[idx][1] + 3.5, insp * 0.45);
+      const board = smooth(story.crewBoardT);
+      const [startX, startZ] = crewStartSpots[idx];
+      const [finalX, finalZ] = crewFinalSpots[idx];
       const [tx, tz] = sprayTargets[idx];
+
+      let fx: number;
+      let fz: number;
+      let lookX: number;
+      let lookZ: number;
+      let pose: 'firefighter_advance' | 'firefighter_hose' | 'inspect' | 'walk';
+
+      if (board > 0.01) {
+        const inspX = lerp(finalX, tx - 2.0, 0.45);
+        const inspZ = lerp(finalZ, tz + 3.5, 0.45);
+        fx = lerp(inspX, startX, board);
+        fz = lerp(inspZ, startZ, board);
+        lookX = startX;
+        lookZ = startZ;
+        pose = 'walk';
+      } else {
+        const baseX = lerp(startX, finalX, adv);
+        const baseZ = lerp(startZ, finalZ, adv);
+        fx = lerp(baseX, tx - 2.0, insp * 0.45);
+        fz = lerp(baseZ, tz + 3.5, insp * 0.45);
+        lookX = tx;
+        lookZ = tz;
+        pose =
+          adv < 0.96
+            ? 'firefighter_advance'
+            : insp > 0.12
+            ? 'inspect'
+            : 'firefighter_hose';
+      }
+
       const fy = sampleTerrainHeight(fx, fz);
       const ty = sampleTerrainHeight(tx, tz) + 1.8;
 
       ff.root.position.set(fx, fy, fz);
-      ff.root.lookAt(tx, fy, tz);
-      const pose =
-        adv < 0.96
-          ? 'firefighter_advance'
-          : insp > 0.12
-          ? 'inspect'
-          : 'firefighter_hose';
+      ff.root.lookAt(lookX, fy, lookZ);
       animateHumanRig(ff, pose, t + idx * 0.4);
 
       ff.root.updateMatrixWorld(true);
-      ff.handMountR.getWorldPosition(hoseOriginsRef.current[idx]);
+      (ff.nozzleTipSocket ?? ff.handMountR).getWorldPosition(hoseOriginsRef.current[idx]);
       hoseTargetsRef.current[idx].set(tx, ty, tz);
     });
   });
@@ -931,14 +1204,15 @@ export const CinematicDirector: React.FC = () => {
   return (
     <group name="cinematic-intro-stage">
       <group ref={stageGroupRef} />
-      <pointLight ref={beaconLightRef} distance={26} decay={2} intensity={0} />
-      <CinematicEffects
-        storyRef={storyRef}
-        elapsedRef={elapsedRef}
-        heliPosRef={heliPosRef}
-        hoseOriginsRef={hoseOriginsRef}
-        hoseTargetsRef={hoseTargetsRef}
-      />
+      {forestReady && (
+        <CinematicEffects
+          storyRef={storyRef}
+          elapsedRef={elapsedRef}
+          heliPosRef={heliPosRef}
+          hoseOriginsRef={hoseOriginsRef}
+          hoseTargetsRef={hoseTargetsRef}
+        />
+      )}
     </group>
   );
 };

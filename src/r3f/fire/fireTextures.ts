@@ -1,30 +1,49 @@
 // ============================================================
 // Procedural Soft Swirling Smoke Sprite Texture
-// Uses higher-contrast cloud density wisps with smooth Gaussian
-// envelope so GPU shader UV-warping creates billowing layers cleanly.
+// Uses Worker-computed RGBA DataTexture (zero main-thread Canvas2D
+// getImageData GPU readback stall) with a fast 128x128 typed-array fallback.
 // ============================================================
 
-import { CanvasTexture, ClampToEdgeWrapping, SRGBColorSpace } from 'three';
+import {
+  ClampToEdgeWrapping,
+  DataTexture,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  RGBAFormat,
+  SRGBColorSpace,
+  Texture,
+  UnsignedByteType,
+} from 'three';
 import { createSeededRng } from '@/r3f/environment/terrainMath';
 
-let cachedSmokeTex: CanvasTexture | null = null;
+let cachedSmokeTex: Texture | null = null;
 
-export function getSmokeSpriteTexture(): CanvasTexture {
-  if (cachedSmokeTex) return cachedSmokeTex;
+function createDataTextureFromRGBA(rgba: Uint8Array, size: number): DataTexture {
+  const tex = new DataTexture(
+    rgba as unknown as BufferSource,
+    size,
+    size,
+    RGBAFormat,
+    UnsignedByteType
+  );
+  tex.wrapS = ClampToEdgeWrapping;
+  tex.wrapT = ClampToEdgeWrapping;
+  tex.magFilter = LinearFilter;
+  tex.minFilter = LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.flipY = true;
+  tex.colorSpace = SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('2D context unavailable for smoke sprite texture');
-  }
-
-  ctx.clearRect(0, 0, size, size);
+function buildPureTypedSmokeSpriteRGBA(size: number): Uint8Array {
   const rng = createSeededRng(6502);
+  const premulR = new Float32Array(size * size);
+  const premulG = new Float32Array(size * size);
+  const premulB = new Float32Array(size * size);
+  const premulA = new Float32Array(size * size);
 
-  // Sculpted turbulent puffs with varied internal shading contrast (no uniform flat blob)
   for (let i = 0; i < 72; i++) {
     const angle = rng() * Math.PI * 2;
     const dist = Math.pow(rng(), 0.78) * size * 0.23;
@@ -34,46 +53,92 @@ export function getSmokeSpriteTexture(): CanvasTexture {
 
     const verticalBias = cy < size * 0.48 ? 38 : -18;
     const lum = Math.max(115, Math.min(242, Math.round(184 + verticalBias + (rng() - 0.5) * 34)));
-    const alpha = 0.16 + rng() * 0.15;
+    const baseAlpha = 0.16 + rng() * 0.15;
 
-    const grad = ctx.createRadialGradient(cx, cy, rad * 0.05, cx, cy, rad);
-    grad.addColorStop(0, `rgba(${lum}, ${lum}, ${lum}, ${alpha})`);
-    grad.addColorStop(0.5, `rgba(${lum - 14}, ${lum - 14}, ${lum - 10}, ${alpha * 0.62})`);
-    grad.addColorStop(1, `rgba(${lum - 26}, ${lum - 26}, ${lum - 22}, 0)`);
+    const minX = Math.max(0, Math.floor(cx - rad));
+    const maxX = Math.min(size - 1, Math.ceil(cx + rad));
+    const minY = Math.max(0, Math.floor(cy - rad));
+    const maxY = Math.min(size - 1, Math.ceil(cy + rad));
 
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
+    const c0 = lum / 255;
+    const c1 = (lum - 14) / 255;
+    const c2 = (lum - 10) / 255;
+    const c3 = (lum - 26) / 255;
+    const c4 = (lum - 22) / 255;
 
-  // Soft outer radial falloff preventing quad seams under UV distortion
-  const imgData = ctx.getImageData(0, 0, size, size);
-  const d = imgData.data;
-  const half = size * 0.5;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = (x - half) / half;
-      const dy = (y - half) / half;
-      const r = Math.hypot(dx, dy);
-      const idx = (y * size + x) * 4;
-      if (r >= 0.94) {
-        d[idx + 3] = 0;
-      } else if (r > 0.48) {
-        const edgeFade = 1 - (r - 0.48) / 0.46;
-        d[idx + 3] = Math.round(d[idx + 3] * edgeFade * edgeFade * edgeFade);
+    for (let y = minY; y <= maxY; y++) {
+      const dy = y - cy;
+      for (let x = minX; x <= maxX; x++) {
+        const dx = x - cx;
+        const t = Math.hypot(dx, dy) / rad;
+        if (t >= 1) continue;
+
+        let sr = c0;
+        let sg = c0;
+        let sb = c0;
+        let sa = baseAlpha;
+        if (t > 0.5) {
+          const k = (t - 0.5) / 0.5;
+          sr = c1 + (c3 - c1) * k;
+          sg = c1 + (c3 - c1) * k;
+          sb = c2 + (c4 - c2) * k;
+          sa = baseAlpha * 0.62 * (1 - k);
+        } else if (t > 0.05) {
+          const k = (t - 0.05) / 0.45;
+          sr = c0 + (c1 - c0) * k;
+          sg = c0 + (c1 - c0) * k;
+          sb = c0 + (c2 - c0) * k;
+          sa = baseAlpha * (1 - 0.38 * k);
+        }
+
+        const pIdx = y * size + x;
+        const omt = 1 - sa;
+        premulR[pIdx] = sr * sa + premulR[pIdx] * omt;
+        premulG[pIdx] = sg * sa + premulG[pIdx] * omt;
+        premulB[pIdx] = sb * sa + premulB[pIdx] * omt;
+        premulA[pIdx] = sa + premulA[pIdx] * omt;
       }
     }
   }
-  ctx.putImageData(imgData, 0, 0);
 
-  const tex = new CanvasTexture(canvas);
-  tex.wrapS = ClampToEdgeWrapping;
-  tex.wrapT = ClampToEdgeWrapping;
-  tex.colorSpace = SRGBColorSpace;
-  tex.needsUpdate = true;
-  cachedSmokeTex = tex;
-  return tex;
+  const rgba = new Uint8Array(size * size * 4);
+  const half = size * 0.5;
+  for (let y = 0; y < size; y++) {
+    const dy = (y - half) / half;
+    for (let x = 0; x < size; x++) {
+      const dx = (x - half) / half;
+      const r = Math.hypot(dx, dy);
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+      const a = premulA[pIdx];
+      if (r >= 0.94 || a <= 0.0001) continue;
+
+      let outAlpha = a;
+      if (r > 0.48) {
+        const edgeFade = 1 - (r - 0.48) / 0.46;
+        outAlpha *= edgeFade * edgeFade * edgeFade;
+      }
+      rgba[idx] = Math.min(255, Math.round((premulR[pIdx] / a) * 255));
+      rgba[idx + 1] = Math.min(255, Math.round((premulG[pIdx] / a) * 255));
+      rgba[idx + 2] = Math.min(255, Math.round((premulB[pIdx] / a) * 255));
+      rgba[idx + 3] = Math.min(255, Math.round(outAlpha * 255));
+    }
+  }
+  return rgba;
+}
+
+export function hydrateSmokeSpriteTexture(rgba: Uint8Array, size: number): Texture {
+  if (cachedSmokeTex) return cachedSmokeTex;
+  cachedSmokeTex = createDataTextureFromRGBA(rgba, size);
+  return cachedSmokeTex;
+}
+
+export function getSmokeSpriteTexture(): Texture {
+  if (cachedSmokeTex) return cachedSmokeTex;
+  // Fast 128x128 pure TypedArray fallback (< 3 ms, zero Canvas2D getImageData stall)
+  const size = 128;
+  cachedSmokeTex = createDataTextureFromRGBA(buildPureTypedSmokeSpriteRGBA(size), size);
+  return cachedSmokeTex;
 }
 
 export function disposeFireTextures(): void {

@@ -72,6 +72,7 @@ class FireRuntimeState {
   public terrainTextureVersion = 0;
   public overlayTextureVersion = 0;
   public treeVisualVersion = 0;
+  public resetCount = 0;
   public readonly dirtyTreeCells = new Set<number>();
 
   /** Ephemeral 3D interaction & burst state (read inside useFrame at 60 FPS) */
@@ -128,6 +129,7 @@ class FireRuntimeState {
     this.firebreakAnchor = null;
     this.waterBursts = [];
     // Mark all 0..9999 cells dirty if any lingering trees need restore on reset
+    this.resetCount += 1;
     this.treeVisualVersion += 1;
     this.terrainTextureVersion += 1;
     this.overlayTextureVersion += 1;
