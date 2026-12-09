@@ -24,24 +24,22 @@ import {
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
-import type { QualityPreset } from '@/types';
 import {
   fbm2D,
   sampleForestDensityMask,
   sampleTerrainHeight,
+  TERRAIN_MESH_SEGMENTS,
   sampleTerrainSlopeDegrees,
 } from './terrainMath';
 import { getForestTextures } from './proceduralTextures';
+import { buildPondBasinGeometry, getPondWaterY, POND_GLSL } from './pond';
 
-const TERRAIN_SEGMENTS: Record<QualityPreset, number> = {
-  high: 180,
-  medium: 128,
-  low: 84,
-};
 
 export const ForestTerrain: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
-  const segments = TERRAIN_SEGMENTS[qualityPreset];
+  // Fixed resolution: every prop/character samples this exact surface
+  // (see sampleTerrainHeight), so it must not change with the quality preset.
+  const segments = TERRAIN_MESH_SEGMENTS;
 
   const textures = useMemo(() => getForestTextures(), []);
   const normalScale = useMemo(() => new Vector2(0.7, 0.7), []);
@@ -86,7 +84,8 @@ export const ForestTerrain: React.FC = () => {
   const lastUploadedOverlayVersionRef = useRef(-1);
   const pointerDownXY = useRef<{ x: number; y: number } | null>(null);
 
-  const terrainMaterial = useMemo(() => {
+  const [terrainMaterial, pondBasinMaterial] = useMemo(() => {
+    const make = (basin: boolean) => {
     const useDetail = qualityPreset !== 'low';
     const mat = new MeshStandardMaterial({
       vertexColors: true,
@@ -103,6 +102,8 @@ export const ForestTerrain: React.FC = () => {
       shader.uniforms.uScenarioMap = { value: scenarioOverlayTexture };
       shader.uniforms.uFireTime = sharedTimeUniform;
       shader.uniforms.uWorldHalf = { value: WORLD_SIZE_METERS * 0.5 };
+      shader.uniforms.uPondWaterY = { value: getPondWaterY() };
+      if (basin) shader.defines = { ...(shader.defines ?? {}), POND_BASIN: '' };
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -124,7 +125,9 @@ export const ForestTerrain: React.FC = () => {
            uniform sampler2D uScenarioMap;
            uniform float uFireTime;
            uniform float uWorldHalf;
+           uniform float uPondWaterY;
            varying vec3 vTerrainWorldPos;
+           ${POND_GLSL}
 
            float tHash(vec2 p) {
              p = fract(p * vec2(127.1, 311.7));
@@ -145,6 +148,27 @@ export const ForestTerrain: React.FC = () => {
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
+           // ── Woodland pond: the terrain has a real hole here; the basin mesh
+           //    (same material, POND_BASIN) forms the muddy bank & bed ──
+           float pondD = pondDist(vTerrainWorldPos.xz);
+           float pondWetR = 0.0;
+           #ifdef POND_BASIN
+             float hW = vTerrainWorldPos.y - uPondWaterY;
+             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.6, 0.57, 0.47), 0.85);
+             float nearWater = 1.0 - smoothstep(0.03, 0.2, hW);
+             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.6, 0.58, 0.5), nearWater);
+             // shallow bed: brown silt; deeper: dark peaty mud
+             float under = smoothstep(0.0, -0.6, hW);
+             vec3 silt = mix(vec3(0.2, 0.17, 0.11), vec3(0.06, 0.07, 0.045), under);
+             diffuseColor.rgb = mix(diffuseColor.rgb, silt, smoothstep(0.02, -0.08, hW) * 0.85);
+             pondWetR = max(0.6, nearWater);
+           #else
+             if (pondD < 1.0) discard;
+             float bankWet = 1.0 - smoothstep(1.0, 1.18, pondD);
+             diffuseColor.rgb *= mix(vec3(1.0), vec3(0.6, 0.57, 0.47), bankWet * 0.85);
+             pondWetR = bankWet * 0.6;
+           #endif
+
            // Break subtle macro-tiling on distant clearings + sample world-aligned burn & scenario maps ONCE
            float nMacro = tNoise(vTerrainWorldPos.xz * 0.045);
            float nMicro = tNoise(vTerrainWorldPos.xz * 0.24);
@@ -192,30 +216,47 @@ export const ForestTerrain: React.FC = () => {
            }`
         )
         .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           roughnessFactor *= mix(1.0, 0.5, pondWetR);`
+        )
+        .replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
            float coalGlow = burnSampleCached.r * clamp(1.0 - wetSampleCached * 1.15, 0.0, 1.0);
            if (coalGlow > 0.05) {
              // Crisp narrow charcoal coal seams & glowing cinder specks (no spotted blobs)
-             float ridgeNoise = 1.0 - abs(tNoise(vTerrainWorldPos.xz * 0.85) * 2.0 - 1.0);
-             float fineCrack = pow(clamp(ridgeNoise, 0.0, 1.0), 4.5);
+             // Scattered glowing cinders in smouldering patches (the old ridge-noise
+             // seam network read as a squiggly "lava web")
+             float patchMask = smoothstep(0.45, 0.75, tNoise(vTerrainWorldPos.xz * 0.21 + vec2(7.3, -2.1)));
+             float cinder = smoothstep(0.7, 0.93, tNoise(vTerrainWorldPos.xz * 1.9 + vec2(3.1, 5.7)));
+             float fineCrack = cinder * (0.35 + 0.65 * patchMask);
              float pulse = 0.72 + 0.28 * sin(uFireTime * 5.2 + vTerrainWorldPos.x * 0.5 + vTerrainWorldPos.z * 0.4);
              vec3 deepEmber = vec3(0.68, 0.11, 0.008);
              vec3 brightCinder = vec3(1.0, 0.42, 0.04);
              vec3 emberCol = mix(deepEmber, brightCinder, fineCrack);
-             totalEmissiveRadiance += emberCol * pow(coalGlow, 1.35) * (0.08 + fineCrack * 0.82) * pulse;
+             totalEmissiveRadiance += emberCol * pow(coalGlow, 1.35) * (0.05 + fineCrack * 0.7) * pulse;
            }`
         );
     };
-    mat.customProgramCacheKey = () => `forest-terrain-${qualityPreset}-v6`;
+    mat.customProgramCacheKey = () => `forest-terrain-${qualityPreset}-v9${basin ? '-pond' : ''}`;
+    if (basin) {
+      // Sits just under the terrain where they overlap at the rim (no z-fight)
+      mat.polygonOffset = true;
+      mat.polygonOffsetFactor = 1;
+      mat.polygonOffsetUnits = 2;
+    }
     return mat;
+    };
+    return [make(false), make(true)];
   }, [qualityPreset, textures, normalScale, burnTexture, scenarioOverlayTexture, sharedTimeUniform]);
 
   useEffect(() => {
     return () => {
       terrainMaterial.dispose();
+      pondBasinMaterial.dispose();
     };
-  }, [terrainMaterial]);
+  }, [terrainMaterial, pondBasinMaterial]);
 
   useEffect(() => {
     return () => {
@@ -224,7 +265,7 @@ export const ForestTerrain: React.FC = () => {
     };
   }, [burnTexture, scenarioOverlayTexture]);
 
-  const geometry = useMemo(() => {
+  const [geometry, pondBasinGeometry] = useMemo(() => {
     const geom = new PlaneGeometry(
       TERRAIN_SKIRT_SIZE,
       TERRAIN_SKIRT_SIZE,
@@ -278,14 +319,40 @@ export const ForestTerrain: React.FC = () => {
 
     geom.setAttribute('color', new BufferAttribute(colors, 3));
     geom.computeVertexNormals();
-    return geom;
+
+    // Pond basin, coloured from the very same terrain vertex colours so the
+    // bank blends into the ground without a seam.
+    const n = segments + 1;
+    const cell = TERRAIN_SKIRT_SIZE / segments;
+    const half = TERRAIN_SKIRT_SIZE / 2;
+    const colorAt = (x: number, z: number): [number, number, number] => {
+      const fx = (x + half) / cell;
+      const fz = (z + half) / cell;
+      const ix = Math.floor(fx);
+      const iz = Math.floor(fz);
+      const u = fx - ix;
+      const v = fz - iz;
+      const a = iz * n + ix;
+      const out: [number, number, number] = [0, 0, 0];
+      for (let k = 0; k < 3; k++) {
+        const ca = colors[a * 3 + k];
+        const cd = colors[(a + 1) * 3 + k];
+        const cb = colors[(a + n) * 3 + k];
+        const cc = colors[(a + n + 1) * 3 + k];
+        out[k] = u + v <= 1 ? ca + (cd - ca) * u + (cb - ca) * v : cc + (cb - cc) * (1 - u) + (cd - cc) * (1 - v);
+      }
+      return out;
+    };
+    const basin = buildPondBasinGeometry(colorAt);
+    return [geom, basin] as const;
   }, [segments]);
 
   useEffect(() => {
     return () => {
       geometry.dispose();
+      pondBasinGeometry.dispose();
     };
-  }, [geometry]);
+  }, [geometry, pondBasinGeometry]);
 
   useFrame((_, delta) => {
     const store = useSimulationStore.getState();
@@ -378,14 +445,22 @@ export const ForestTerrain: React.FC = () => {
   };
 
   return (
-    <mesh
-      geometry={geometry}
-      material={terrainMaterial}
-      receiveShadow={qualityPreset !== 'low'}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerOut={handlePointerOut}
-      onClick={handleClick}
-    />
+    <>
+      <mesh
+        geometry={geometry}
+        material={terrainMaterial}
+        receiveShadow={qualityPreset !== 'low'}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerOut={handlePointerOut}
+        onClick={handleClick}
+      />
+      <mesh
+        name="woodland-pond-basin"
+        geometry={pondBasinGeometry}
+        material={pondBasinMaterial}
+        receiveShadow={qualityPreset !== 'low'}
+      />
+    </>
   );
 };

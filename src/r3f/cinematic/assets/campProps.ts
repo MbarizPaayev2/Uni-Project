@@ -6,6 +6,7 @@
 
 import {
   Box3,
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
@@ -90,9 +91,9 @@ export function buildDirtRoadGeometry(): BufferGeometry {
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const rutCol = new Color('#584836');
-  const crownCol = new Color('#716049');
-  const edgeCol = new Color('#626342');
+  const rutCol = new Color('#7a6648');
+  const crownCol = new Color('#94805f');
+  const edgeCol = new Color('#727049');
   const tmp = new Color();
 
   const colsPerRow = 5;
@@ -107,7 +108,7 @@ export function buildDirtRoadGeometry(): BufferGeometry {
       const u = (j / (colsPerRow - 1)) * 2 - 1;
       const wx = p.x + normalX * halfW * u;
       const wz = p.z + normalZ * halfW * u;
-      const crownHeight = Math.abs(u) > 0.85 ? 0.02 : 0.34 - Math.abs(u) * 0.1;
+      const crownHeight = Math.abs(u) > 0.85 ? 0.05 : 0.14 - Math.abs(u) * 0.05;
       const wy = sampleTerrainHeight(wx, wz) + crownHeight;
       positions.push(wx, wy, wz);
 
@@ -137,7 +138,22 @@ export function buildDirtRoadGeometry(): BufferGeometry {
   return geom;
 }
 
+export type CollectibleId =
+  | 'plate0'
+  | 'plate1'
+  | 'plate2'
+  | 'plateMat'
+  | 'bottleTable'
+  | 'bottleMat'
+  | 'thermos'
+  | 'lantern'
+  | 'firstAid'
+  | 'trash'
+  | 'pan'
+  | 'pot';
+
 export interface CollectiblePropItem {
+  id: CollectibleId;
   group: Group;
   restPos: Vector3;
   collectStartT: number;
@@ -162,7 +178,14 @@ export interface CampSiteAssembly {
   dryGrassGroup: Group;
   dryGrassMat: MeshStandardMaterial;
   tablePos: [number, number, number];
+  tableTopY: number;
+  tableYaw: number;
   chairSeatPositions: Array<[number, number, number]>;
+  chairYaws: number[];
+  /** Centre of the spread picnic blanket. */
+  matPos: [number, number];
+  /** Blanket folded up (carried to / from the car). */
+  foldedBlanket: Mesh;
 }
 
 export async function buildCampSiteAssembly(
@@ -268,8 +291,10 @@ export async function buildCampSiteAssembly(
   }
 
   // ── 2. Checkered Picnic Blanket + Olive Dome Tent ───────────────────────
-  const matX = picnicCenterX + 0.72;
-  const matZ = picnicCenterZ + 0.95;
+  // Blanket sits on open grass well clear of the grill & fire pit
+  // (it used to overlap the grill, so people walked over the coals).
+  const matX = picnicCenterX + 0.9;
+  const matZ = picnicCenterZ + 2.55;
   const matY = sampleTerrainHeight(matX, matZ);
   const blanketTex = createCheckeredBlanketTexture();
   const blanketGeo = new PlaneGeometry(2.35, 1.85, 10, 8);
@@ -291,6 +316,11 @@ export async function buildCampSiteAssembly(
   blanketMesh.position.set(matX, matY, matZ);
   blanketMesh.receiveShadow = true;
   root.add(blanketMesh);
+
+  const foldedBlanket = new Mesh(new BoxGeometry(0.34, 0.09, 0.26), blanketMat);
+  foldedBlanket.castShadow = true;
+  foldedBlanket.visible = false;
+  root.add(foldedBlanket);
 
   const tentGroup = new Group();
   const tentX = picnicCenterX - 3.6;
@@ -386,10 +416,12 @@ export async function buildCampSiteAssembly(
   if (fallenLogGltf) {
     const flog = cloneIsolatedGLTF(fallenLogGltf, true);
     normalizePropToWidth(flog, 2.8);
-    const lx = picnicCenterX + 3.8;
-    const lz = picnicCenterZ + 3.6;
+    // Placed behind the camp (was right in the Act 2/3 camera path and the
+    // son's play circle, filling the foreground with a giant log).
+    const lx = picnicCenterX - 9.5;
+    const lz = picnicCenterZ - 6.5;
     flog.position.set(lx, sampleTerrainHeight(lx, lz) - 0.04, lz);
-    flog.rotation.y = 0.55;
+    flog.rotation.y = 1.15;
     root.add(flog);
   }
 
@@ -449,6 +481,7 @@ export async function buildCampSiteAssembly(
   // Collected cleanly during Act 3 (t = 61.5 .. 71.0s) so ZERO litter remains when SUV leaves!
   const collectibles: CollectiblePropItem[] = [];
   const registerItem = (
+    id: CollectibleId,
     obj: Object3D,
     wx: number,
     wy: number,
@@ -462,6 +495,7 @@ export async function buildCampSiteAssembly(
     g.position.set(wx, wy, wz);
     root.add(g);
     collectibles.push({
+      id,
       group: g,
       restPos: new Vector3(wx, wy, wz),
       collectStartT,
@@ -471,6 +505,7 @@ export async function buildCampSiteAssembly(
   };
 
   if (plateGltf) {
+    const plateIds: CollectibleId[] = ['plate0', 'plate1', 'plate2'];
     for (const [idx, ox, oz] of [
       [0, -0.32, 0.18],
       [1, 0.28, -0.22],
@@ -478,59 +513,59 @@ export async function buildCampSiteAssembly(
     ] as Array<[number, number, number]>) {
       const p = cloneIsolatedGLTF(plateGltf, true);
       normalizePropToWidth(p, 0.24);
-      registerItem(p, tableX + ox, tableTopY + 0.005, tableZ + oz, 61.2 + idx * 0.9, 63.2 + idx * 0.9, 'basket');
+      registerItem(plateIds[idx], p, tableX + ox, tableTopY + 0.005, tableZ + oz, 61.2 + idx * 0.9, 63.2 + idx * 0.9, 'basket');
     }
     const pMat = cloneIsolatedGLTF(plateGltf, true);
     normalizePropToWidth(pMat, 0.22);
-    registerItem(pMat, matX + 0.18, sampleTerrainHeight(matX + 0.18, matZ + 0.08) + 0.05, matZ + 0.08, 63.8, 65.5, 'basket');
+    registerItem('plateMat', pMat, matX + 0.18, sampleTerrainHeight(matX + 0.18, matZ + 0.08) + 0.05, matZ + 0.08, 63.8, 65.5, 'basket');
   }
 
   if (bottleGltf) {
     const b1 = cloneIsolatedGLTF(bottleGltf, true);
     normalizePropToHeight(b1, 0.25);
-    registerItem(b1, tableX - 0.05, tableTopY + 0.005, tableZ - 0.12, 62.6, 64.4, 'cooler');
+    registerItem('bottleTable', b1, tableX - 0.05, tableTopY + 0.005, tableZ - 0.12, 62.6, 64.4, 'cooler');
 
     const b2 = cloneIsolatedGLTF(bottleGltf, true);
     normalizePropToHeight(b2, 0.24);
-    registerItem(b2, matX - 0.15, sampleTerrainHeight(matX - 0.15, matZ + 0.25) + 0.05, matZ + 0.25, 64.5, 66.2, 'basket');
+    registerItem('bottleMat', b2, matX - 0.15, sampleTerrainHeight(matX - 0.15, matZ + 0.25) + 0.05, matZ + 0.25, 64.5, 66.2, 'basket');
   }
 
   if (thermosGltf) {
     const th = cloneIsolatedGLTF(thermosGltf, true);
     normalizePropToHeight(th, 0.3);
-    registerItem(th, tableX - 0.42, tableTopY + 0.005, tableZ + 0.12, 65.0, 66.8, 'cooler');
+    registerItem('thermos', th, tableX - 0.42, tableTopY + 0.005, tableZ + 0.12, 65.0, 66.8, 'cooler');
   }
 
   if (lanternGltf) {
     const ln = cloneIsolatedGLTF(lanternGltf, true);
     normalizePropToHeight(ln, 0.34);
-    registerItem(ln, tableX + 0.44, tableTopY + 0.005, tableZ - 0.06, 66.0, 67.8, 'basket');
+    registerItem('lantern', ln, tableX + 0.44, tableTopY + 0.005, tableZ - 0.06, 66.0, 67.8, 'basket');
   }
 
   if (firstAidGltf) {
     const fa = cloneIsolatedGLTF(firstAidGltf, true);
     normalizePropToWidth(fa, 0.32);
-    registerItem(fa, tableX - 0.12, tableTopY + 0.005, tableZ + 0.3, 66.5, 68.3, 'cooler');
+    registerItem('firstAid', fa, tableX - 0.12, tableTopY + 0.005, tableZ + 0.3, 66.5, 68.3, 'cooler');
   }
 
   if (trashBagGltf) {
     const tb = cloneIsolatedGLTF(trashBagGltf, true);
     normalizePropToHeight(tb, 0.46);
-    const tx = matX + 1.05;
-    const tz = matZ - 0.42;
-    registerItem(tb, tx, sampleTerrainHeight(tx, tz), tz, 67.4, 69.8, 'cooler');
+    const tx = matX + 1.75;
+    const tz = matZ - 1.05;
+    registerItem('trash', tb, tx, sampleTerrainHeight(tx, tz), tz, 67.4, 69.8, 'cooler');
   }
 
   if (panGltf) {
     const pan = cloneIsolatedGLTF(panGltf, true);
     normalizePropToWidth(pan, 0.36);
-    registerItem(pan, tableX + 0.05, tableTopY + 0.005, tableZ + 0.05, 65.4, 67.2, 'cooler');
+    registerItem('pan', pan, tableX + 0.05, tableTopY + 0.005, tableZ + 0.05, 65.4, 67.2, 'cooler');
   }
 
   if (potGltf) {
     const pot = cloneIsolatedGLTF(potGltf, true);
     normalizePropToWidth(pot, 0.28);
-    registerItem(pot, tableX - 0.35, tableTopY + 0.005, tableZ - 0.24, 66.8, 68.8, 'cooler');
+    registerItem('pot', pot, tableX - 0.35, tableTopY + 0.005, tableZ - 0.24, 66.8, 68.8, 'cooler');
   }
 
   // ── 7. Dry Golden Meadow Grass, Tinder Twigs & Wildflowers [EMBER_LANDING_POS] ─
@@ -625,6 +660,11 @@ export async function buildCampSiteAssembly(
     dryGrassGroup,
     dryGrassMat,
     tablePos: [tableX, tableGroundY, tableZ],
+    tableTopY,
+    tableYaw: 0.22,
     chairSeatPositions,
+    chairYaws: chairOffsets.map((c) => c.lookRot),
+    matPos: [matX, matZ],
+    foldedBlanket,
   };
 }

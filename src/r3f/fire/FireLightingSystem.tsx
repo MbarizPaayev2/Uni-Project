@@ -7,23 +7,24 @@ import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useSimulationStore } from '@/store/simulationStore';
 import type { QualityPreset } from '@/types';
 
+// PERF: every point light is evaluated per-pixel on every lit material
+// (11k+ tree instances), so keep the pool small.
 const LIGHT_POOL_SIZE: Record<QualityPreset, number> = {
-  high: 8,
-  medium: 5,
+  high: 4,
+  medium: 3,
   low: 2,
 };
-
-const MAX_LIGHTS = 8;
 
 export const FireLightingSystem: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
   const { camera } = useThree();
 
-  const lightRefs = useRef<Array<PointLight | null>>(Array(MAX_LIGHTS).fill(null));
+  const activeMax = LIGHT_POOL_SIZE[qualityPreset];
+  const lightRefs = useRef<Array<PointLight | null>>([]);
   const simTimeRef = useRef(0);
   const lightSlotState = useMemo(
     () =>
-      Array.from({ length: MAX_LIGHTS }, () => ({
+      Array.from({ length: 8 }, () => ({
         x: 0,
         y: 0,
         z: 0,
@@ -40,7 +41,6 @@ export const FireLightingSystem: React.FC = () => {
       simTimeRef.current += dt;
     }
 
-    const activeMax = LIGHT_POOL_SIZE[qualityPreset];
     const clusters = fireRuntimeState.clusters;
 
     // Prioritize top active clusters factoring intensity, cluster area, and camera proximity
@@ -58,7 +58,7 @@ export const FireLightingSystem: React.FC = () => {
 
     const smoothStep = Math.min(1, dt * 4.5);
 
-    for (let i = 0; i < MAX_LIGHTS; i++) {
+    for (let i = 0; i < activeMax; i++) {
       const light = lightRefs.current[i];
       if (!light) continue;
 
@@ -92,19 +92,20 @@ export const FireLightingSystem: React.FC = () => {
         light.position.set(slot.x, slot.y, slot.z);
         light.intensity = slot.intensity;
         light.distance = slot.distance;
-        light.visible = slot.intensity > 0.4;
+        // PERF: never toggle `visible` on lights. Changing the number of visible
+        // lights forces three.js to recompile EVERY shader in the scene, which
+        // freezes the page for hundreds of ms. Intensity 0 is visually the same.
       } else {
         // Smooth decay out of unused pooled lights so no abrupt popping occurs
         slot.intensity += (0 - slot.intensity) * smoothStep;
-        light.intensity = slot.intensity;
-        light.visible = slot.intensity > 0.25;
+        light.intensity = slot.intensity < 0.25 ? 0 : slot.intensity;
       }
     }
   });
 
   return (
     <group name="phase5-fire-lights">
-      {Array.from({ length: MAX_LIGHTS }, (_, idx) => (
+      {Array.from({ length: activeMax }, (_, idx) => (
         <pointLight
           key={idx}
           ref={(el) => {
@@ -114,7 +115,6 @@ export const FireLightingSystem: React.FC = () => {
           intensity={0}
           distance={110}
           decay={1.45}
-          visible={false}
         />
       ))}
     </group>

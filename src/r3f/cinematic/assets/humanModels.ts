@@ -30,6 +30,10 @@ export type HumanPoseMode =
   | 'play_tag'
   | 'cleanup_reach'
   | 'carry_walk'
+  | 'carry_box'
+  | 'carry_side'
+  | 'reach_table'
+  | 'sit_car'
   | 'walk'
   | 'firefighter_advance'
   | 'firefighter_hose'
@@ -54,6 +58,18 @@ export interface HumanRig {
   nozzleTipLocal: Vector3;
   heightMeters: number;
   baseModelY: number;
+  dims: { hipsHeight: number; shinLength: number; thighLength: number };
+  gait: {
+    initialized: boolean;
+    phase: number;
+    move: number;
+    lastT: number;
+    lastX: number;
+    lastZ: number;
+  };
+  /** Flat bone list + scratch buffer used for pose cross-fades. */
+  boneList: BoneBindData[];
+  blendBuf: Quaternion[];
 }
 
 const ROLE_CONFIG: Record<
@@ -93,9 +109,8 @@ const ROLE_CONFIG: Record<
     url: '/models/daughter.glb',
     height: 1.24,
     tintOverrides: {
-      // Soft pink jacket & denim jeans matching reference sheet
-      Green: '#b56576',
-      Gold: '#385578',
+      // Soft rose summer dress (model material is named "LimeGreen")
+      LimeGreen: '#c46d86',
     },
   },
   firefighter: {
@@ -311,6 +326,20 @@ export function buildCharacterRigFromGLTF(
     }
   });
 
+  // Skeleton proportions (in root space) for grounded sitting / gait math
+  const wp = (name: string) => {
+    const bd = bones[name];
+    return bd ? bd.bone.getWorldPosition(new Vector3()) : new Vector3();
+  };
+  const hipsP = wp('Hips');
+  const kneeP = wp('LowerLegL');
+  const ankleP = wp('FootL');
+  const dims = {
+    hipsHeight: hipsP.y,
+    thighLength: hipsP.distanceTo(kneeP),
+    shinLength: kneeP.distanceTo(ankleP) + ankleP.y,
+  };
+
   // Hand & Back mounts anchored onto actual skeleton bones for physical carrying
   const ws = new Vector3(1, 1, 1);
   const handMountR = new Group();
@@ -374,6 +403,10 @@ export function buildCharacterRigFromGLTF(
     nozzleTipLocal: new Vector3(0, 1.02 * (cfg.height / 1.8), 0.55),
     heightMeters: cfg.height,
     baseModelY,
+    dims,
+    gait: { initialized: false, phase: 0, move: 0, lastT: 0, lastX: 0, lastZ: 0 },
+    boneList: Object.values(bones),
+    blendBuf: Object.values(bones).map(() => new Quaternion()),
   };
 }
 
@@ -409,6 +442,135 @@ export async function loadAllCharacterRigs(): Promise<LoadedHumanRoster | null> 
   };
 }
 
+// ─── Procedural Pose Animator ─────────────────────────────────
+// All deltas are expressed in the character's REST (T-pose) world frame.
+// Character faces +Z, +Y is up, character-left is +X.
+//   • Spine/legs: pitch +X  -> lean / swing BACKWARD, -X -> forward.
+//   • T-pose arms lie along ±X, so an ELBOW bends about the vertical (Y)
+//     axis in rest space (pitching a forearm only twists it — this was the
+//     cause of the old splayed "zombie" arms and flipped palms).
+//   • Child deltas compose with their parents' deltas (proper FK).
+
+type Side = 'L' | 'R';
+
+/** Roll that brings a T-pose upper arm down beside the body. */
+const ARM_HANG = 1.5;
+
+/** Two-handed front carry (cooler held by its side handles). */
+export const CARRY_BOX = { forward: 0.34, abduct: 0.44, elbow: 0.3, twist: 0.2 };
+/** One-handed carry at the right side (basket / bag hanging by its handle). */
+export const CARRY_SIDE = { abduct: 0.22, lean: 0.07 };
+
+const LOCOMOTION_POSES: ReadonlySet<HumanPoseMode> = new Set<HumanPoseMode>([
+  'walk',
+  'carry_walk',
+  'carry_box',
+  'carry_side',
+  'play_tag',
+  'firefighter_advance',
+]);
+
+let debugTimeDrivenGait = false;
+/** Test harness only: drive gait from time instead of travelled distance. */
+export function setDebugTimeDrivenGait(v: boolean): void {
+  debugTimeDrivenGait = v;
+}
+
+function bone(rig: HumanRig, name: string): BoneBindData | undefined {
+  return rig.bones[name];
+}
+
+function setArm(
+  rig: HumanRig,
+  side: Side,
+  forward: number,
+  abduct: number,
+  elbow: number,
+  twist = 0,
+  inward = 0
+): void {
+  const s = side === 'L' ? -1 : 1;
+  // Rz (drop) -> Rx (swing forward) -> Ry (bring across body)
+  applyBoneWorldDelta(bone(rig, `UpperArm${side}`), -forward, s * inward, s * (ARM_HANG - abduct));
+  // Elbow flexion = rotation about vertical axis in T-pose space
+  applyBoneWorldDelta(bone(rig, `LowerArm${side}`), twist, s * elbow, 0);
+}
+
+function setLeg(
+  rig: HumanRig,
+  side: Side,
+  thigh: number,
+  knee: number,
+  foot: number,
+  spread = 0,
+  thighYaw = 0
+): void {
+  const s = side === 'L' ? 1 : -1;
+  applyBoneWorldDelta(bone(rig, `UpperLeg${side}`), thigh, s * thighYaw, s * spread);
+  applyBoneWorldDelta(bone(rig, `LowerLeg${side}`), knee, 0, 0);
+  applyBoneWorldDelta(bone(rig, `Foot${side}`), foot, 0, 0);
+}
+
+const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'];
+function curlHand(rig: HumanRig, side: Side, curl: number): void {
+  const s = side === 'L' ? -1 : 1;
+  for (const f of FINGERS) {
+    for (let seg = 2; seg <= 4; seg++) {
+      applyBoneWorldDelta(bone(rig, `${f}${seg}${side}`), 0, 0, s * curl * (seg === 2 ? 0.8 : 1));
+    }
+  }
+  applyBoneWorldDelta(bone(rig, `Thumb2${side}`), 0, s * curl * 0.35, 0);
+  applyBoneWorldDelta(bone(rig, `Thumb3${side}`), 0, s * curl * 0.35, 0);
+}
+
+function setSpine(rig: HumanRig, pitch: number, yaw = 0, roll = 0): void {
+  applyBoneWorldDelta(bone(rig, 'Abdomen'), pitch * 0.4, yaw * 0.35, roll * 0.4);
+  applyBoneWorldDelta(bone(rig, 'Torso'), pitch * 0.3, yaw * 0.3, roll * 0.3);
+  applyBoneWorldDelta(bone(rig, 'Chest'), pitch * 0.3, yaw * 0.35, roll * 0.3);
+}
+
+function setHead(rig: HumanRig, pitch: number, yaw: number): void {
+  applyBoneWorldDelta(bone(rig, 'Neck'), pitch * 0.45, yaw * 0.45, 0);
+  applyBoneWorldDelta(bone(rig, 'Head'), pitch * 0.55, yaw * 0.55, 0);
+}
+
+/** Advance the gait phase from real travelled distance -> no foot sliding. */
+function advanceGait(rig: HumanRig, timeSec: number, strideLen: number): { phase: number; move: number } {
+  const g = rig.gait;
+  const p = rig.root.position;
+  if (debugTimeDrivenGait) {
+    return { phase: timeSec * (2 * Math.PI) * 0.9, move: 1 };
+  }
+  const dt = timeSec - g.lastT;
+  const dx = p.x - g.lastX;
+  const dz = p.z - g.lastZ;
+  const dist = Math.sqrt(dx * dx + dz * dz);
+  if (!g.initialized || dt <= 0 || dt > 0.5 || dist > 2.5) {
+    g.initialized = true;
+  } else {
+    g.phase += (dist / strideLen) * Math.PI * 2;
+    const speed = dist / dt;
+    const target = Math.min(1, speed / 0.35);
+    g.move += (target - g.move) * Math.min(1, dt * 8);
+  }
+  g.lastT = timeSec;
+  g.lastX = p.x;
+  g.lastZ = p.z;
+  return { phase: g.phase, move: g.move };
+}
+
+function standIdle(rig: HumanRig, t: number, armForward = 0.06, elbow = 0.22): void {
+  const breath = Math.sin(t * 1.7);
+  setSpine(rig, 0.02 + breath * 0.01, Math.sin(t * 0.35) * 0.05);
+  setHead(rig, 0.02, Math.sin(t * 0.45) * 0.18);
+  setArm(rig, 'L', armForward, 0.08, elbow, 0.2);
+  setArm(rig, 'R', armForward, 0.08, elbow, 0.2);
+  setLeg(rig, 'L', -0.03, 0.06, -0.03, 0.03);
+  setLeg(rig, 'R', 0.03, 0.04, -0.07, 0.03);
+  curlHand(rig, 'L', 0.35);
+  curlHand(rig, 'R', 0.35);
+}
+
 export function animateHumanRig(
   rig: HumanRig,
   pose: HumanPoseMode,
@@ -416,160 +578,285 @@ export function animateHumanRig(
   customReach = 0
 ): void {
   resetAllBones(rig);
-  const b = rig.bones;
+  const t = phaseSec;
   const hScale = rig.heightMeters / 1.75;
+  const { hipsHeight, shinLength } = rig.dims;
   rig.modelRoot.position.y = rig.baseModelY;
 
-  // Natural lowered resting arm angle from T-pose (+/-Z character roll)
-  const ARM_DROP = 1.44;
-
+  // ── Standing at the kettle grill: flipping skewers with right hand ──
   if (pose === 'tend_bbq') {
-    const breath = Math.sin(phaseSec * 1.8);
-    const flip = Math.sin(phaseSec * 2.4);
-    applyBoneWorldDelta(b.Abdomen, 0.08 + breath * 0.02, 0, 0);
-    applyBoneWorldDelta(b.Chest, 0.08, Math.sin(phaseSec * 0.7) * 0.08, 0);
-    applyBoneWorldDelta(b.Neck, 0.12, Math.sin(phaseSec * 0.9) * 0.14, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.68 + flip * 0.12, 0.15, ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmR, -0.78 + flip * 0.16, 0, 0);
-    applyBoneWorldDelta(b.UpperArmL, -0.32, -0.12, -ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmL, -0.45, 0, 0);
-    // Subtle weight shift stance
-    applyBoneWorldDelta(b.UpperLegL, -0.06, 0.04, 0.04);
-    applyBoneWorldDelta(b.LowerLegL, 0.1, 0, 0);
-    applyBoneWorldDelta(b.UpperLegR, 0.05, -0.04, -0.04);
-    applyBoneWorldDelta(b.LowerLegR, 0.04, 0, 0);
+    rig.gait.initialized = false;
+    const flip = Math.sin(t * 2.2);
+    setSpine(rig, 0.16 + Math.sin(t * 1.7) * 0.01, Math.sin(t * 0.5) * 0.06);
+    setHead(rig, 0.32, Math.sin(t * 0.6) * 0.12);
+    setArm(rig, 'R', 0.42 + flip * 0.06, 0.06, 0.85 + flip * 0.15, 0.2, 0.15);
+    setArm(rig, 'L', 0.25, 0.06, 1.2, 0.3, 0.2); // holds a plate
+    setLeg(rig, 'L', -0.06, 0.08, -0.02, 0.05);
+    setLeg(rig, 'R', 0.06, 0.06, -0.12, 0.05);
+    curlHand(rig, 'R', 0.9);
+    curlHand(rig, 'L', 0.5);
     return;
   }
 
+  // ── Sitting on a camping chair / bench, eating & chatting ──
   if (pose === 'eat_sit') {
-    // Seated comfortably on wooden bench/chair (pelvis lowered ~0.44m from standing)
-    rig.modelRoot.position.y = rig.baseModelY - 0.44 * hScale;
-    const chat = Math.sin(phaseSec * 1.4);
-    applyBoneWorldDelta(b.Abdomen, -0.04, chat * 0.06, 0);
-    applyBoneWorldDelta(b.Chest, 0.04, Math.sin(phaseSec * 0.9) * 0.1, 0);
-    applyBoneWorldDelta(b.Neck, 0.08, Math.sin(phaseSec * 0.8) * 0.16, 0);
-    applyBoneWorldDelta(b.UpperLegL, -1.42, 0.12, 0.04);
-    applyBoneWorldDelta(b.UpperLegR, -1.42, -0.12, -0.04);
-    applyBoneWorldDelta(b.LowerLegL, 1.48, 0, 0);
-    applyBoneWorldDelta(b.LowerLegR, 1.48, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.48 + Math.sin(phaseSec * 2.1) * 0.1, 0.14, ARM_DROP - 0.04);
-    applyBoneWorldDelta(b.LowerArmR, -0.92 + Math.sin(phaseSec * 2.1) * 0.14, 0, 0);
-    applyBoneWorldDelta(b.UpperArmL, -0.35, -0.14, -ARM_DROP + 0.04);
-    applyBoneWorldDelta(b.LowerArmL, -0.75, 0, 0);
+    rig.gait.initialized = false;
+    const seatH = shinLength + 0.07 * hScale;
+    rig.modelRoot.position.y = rig.baseModelY - (hipsHeight - seatH);
+    const bite = Math.max(0, Math.sin(t * 0.9)) ** 3;
+    setSpine(rig, 0.05, Math.sin(t * 0.4) * 0.12);
+    setHead(rig, 0.05 + bite * 0.08, Math.sin(t * 0.55) * 0.25);
+    setLeg(rig, 'L', -1.5, 1.5, 0, 0.08);
+    setLeg(rig, 'R', -1.5, 1.42, 0.05, 0.06);
+    setArm(rig, 'R', 0.55 + bite * 0.25, 0.1, 1.2 + bite * 0.8, 0.6, 0.15);
+    setArm(rig, 'L', 0.42, 0.08, 1.2, 0.8, 0.2);
+    curlHand(rig, 'R', 0.8);
+    curlHand(rig, 'L', 0.4);
     return;
   }
 
+  // ── Sitting on the picnic blanket: one leg out, one knee up ──
   if (pose === 'eat_sit_mat') {
-    // Low seated posture on checkered picnic blanket
-    rig.modelRoot.position.y = rig.baseModelY - 0.68 * hScale;
-    applyBoneWorldDelta(b.Abdomen, 0.06, Math.sin(phaseSec * 1.2) * 0.07, 0);
-    applyBoneWorldDelta(b.Neck, 0.1, Math.sin(phaseSec * 1.1) * 0.18, 0);
-    applyBoneWorldDelta(b.UpperLegL, -1.35, 0.42, 0.15);
-    applyBoneWorldDelta(b.UpperLegR, -1.35, -0.42, -0.15);
-    applyBoneWorldDelta(b.LowerLegL, 1.85, 0, 0);
-    applyBoneWorldDelta(b.LowerLegR, 1.85, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.46 + Math.sin(phaseSec * 2.3) * 0.1, 0.14, ARM_DROP - 0.04);
-    applyBoneWorldDelta(b.LowerArmR, -0.78, 0, 0);
-    applyBoneWorldDelta(b.UpperArmL, -0.32, -0.14, -ARM_DROP + 0.04);
-    applyBoneWorldDelta(b.LowerArmL, -0.58, 0, 0);
+    rig.gait.initialized = false;
+    rig.modelRoot.position.y = rig.baseModelY - (hipsHeight - 0.09 * hScale);
+    const sway = Math.sin(t * 0.8);
+    setSpine(rig, -0.12, sway * 0.08);
+    setHead(rig, 0.12, Math.sin(t * 0.5) * 0.3);
+    setLeg(rig, 'L', -1.42, 0.08, 0.3, 0.12);
+    setLeg(rig, 'R', -2.25, 1.7, 0.55, 0.1);
+    // left arm props body up behind, right forearm rests on raised knee
+    setArm(rig, 'L', -0.42, 0.28, 0.05, 0);
+    setArm(rig, 'R', 0.85 + sway * 0.05, 0.12, 0.9, 0.6, 0.1);
+    curlHand(rig, 'L', 0.15);
+    curlHand(rig, 'R', 0.6);
     return;
   }
 
+  // ── Bending down to pick things up ──
   if (pose === 'cleanup_reach') {
-    const reachAmt = customReach > 0 ? customReach : 0.5 + 0.5 * Math.sin(phaseSec * 3.0);
-    rig.modelRoot.position.y = rig.baseModelY - 0.09 * reachAmt * hScale;
-    applyBoneWorldDelta(b.Abdomen, 0.34 * reachAmt + 0.14, Math.sin(phaseSec * 1.6) * 0.08, 0);
-    applyBoneWorldDelta(b.Chest, 0.26 * reachAmt + 0.08, 0, 0);
-    applyBoneWorldDelta(b.Neck, 0.24, 0, 0);
-    applyBoneWorldDelta(b.UpperLegL, -0.38 * reachAmt, 0.06, 0.04);
-    applyBoneWorldDelta(b.LowerLegL, 0.62 * reachAmt, 0, 0);
-    applyBoneWorldDelta(b.UpperLegR, -0.3 * reachAmt, -0.06, -0.04);
-    applyBoneWorldDelta(b.LowerLegR, 0.5 * reachAmt, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.88 * reachAmt - 0.28, 0.18, ARM_DROP + 0.04);
-    applyBoneWorldDelta(b.LowerArmR, -0.52, 0, 0);
-    applyBoneWorldDelta(b.UpperArmL, -0.8 * reachAmt - 0.25, -0.18, -ARM_DROP - 0.04);
-    applyBoneWorldDelta(b.LowerArmL, -0.52, 0, 0);
+    rig.gait.initialized = false;
+    const r = customReach > 0 ? customReach : 0.5 + 0.5 * Math.sin(t * 2.2);
+    const reach = 0.35 + 0.65 * r;
+    const knee = 0.75 * reach;
+    rig.modelRoot.position.y = rig.baseModelY - shinLength * (1 - Math.cos(knee * 0.5)) * 1.6;
+    setSpine(rig, 1.1 * reach, Math.sin(t * 1.3) * 0.06);
+    setHead(rig, -0.15, 0);
+    setLeg(rig, 'L', -0.38 * reach, knee, -0.38 * reach, 0.07);
+    setLeg(rig, 'R', -0.3 * reach, knee * 0.9, -0.35 * reach, 0.07);
+    setArm(rig, 'L', 0.35 * reach + Math.sin(t * 2.6) * 0.06, 0.12, 0.35, 0.4, 0.2);
+    setArm(rig, 'R', 0.45 * reach + Math.sin(t * 2.6 + 1.3) * 0.06, 0.12, 0.3, 0.4, 0.2);
+    curlHand(rig, 'L', 0.6);
+    curlHand(rig, 'R', 0.6);
     return;
   }
 
+  // ── Firefighter braced on a charged hose line ──
   if (pose === 'firefighter_hose') {
-    const brace = Math.sin(phaseSec * 4.5) * 0.025;
-    rig.modelRoot.position.y = rig.baseModelY - 0.11 * hScale;
-    applyBoneWorldDelta(b.Abdomen, 0.16 + brace, 0.08, 0);
-    applyBoneWorldDelta(b.Chest, 0.14, -0.1, 0);
-    applyBoneWorldDelta(b.Neck, -0.12, 0.04, 0);
-    applyBoneWorldDelta(b.UpperLegL, -0.46, 0.12, 0.08);
-    applyBoneWorldDelta(b.LowerLegL, 0.72, 0, 0);
-    applyBoneWorldDelta(b.FootL, -0.22, 0, 0);
-    applyBoneWorldDelta(b.UpperLegR, 0.32, -0.12, -0.08);
-    applyBoneWorldDelta(b.LowerLegR, 0.24, 0, 0);
-    // Two-handed braced nozzle grip aiming forward toward flames
-    applyBoneWorldDelta(b.UpperArmR, -1.02 + brace, 0.26, ARM_DROP + 0.02);
-    applyBoneWorldDelta(b.LowerArmR, -0.62, 0, 0);
-    applyBoneWorldDelta(b.UpperArmL, -0.96, -0.26, -ARM_DROP - 0.02);
-    applyBoneWorldDelta(b.LowerArmL, -0.78, 0, 0);
+    rig.gait.initialized = false;
+    const kick = Math.sin(t * 9.0) * 0.015;
+    rig.modelRoot.position.y = rig.baseModelY - 0.07 * hScale;
+    setSpine(rig, 0.22 + kick, -0.18);
+    setHead(rig, -0.05, 0.12);
+    setLeg(rig, 'L', -0.48, 0.55, -0.07, 0.1, 0.1);
+    setLeg(rig, 'R', 0.38, 0.2, -0.55, 0.08, -0.25);
+    setArm(rig, 'R', 0.45 + kick, 0.12, 0.95, 0.3, 0.12);
+    setArm(rig, 'L', 0.7 + kick, 0.08, 0.75, 0.3, 0.22);
+    curlHand(rig, 'R', 1.1);
+    curlHand(rig, 'L', 1.1);
     return;
   }
 
+  // ── Firefighter surveying the burnt area ──
   if (pose === 'inspect') {
-    const breath = Math.sin(phaseSec * 1.4);
-    const lookYaw = Math.sin(phaseSec * 0.65) * 0.34;
-    const lookPitch = -0.06 + Math.sin(phaseSec * 0.42) * 0.08;
-    applyBoneWorldDelta(b.Abdomen, 0.04 + breath * 0.015, lookYaw * 0.18, 0);
-    applyBoneWorldDelta(b.Chest, 0.04, lookYaw * 0.28, 0);
-    applyBoneWorldDelta(b.Neck, lookPitch, lookYaw * 0.55, 0);
-    // Relaxed aftermath survey: left arm lowered, right arm holding lowered nozzle/radio
-    applyBoneWorldDelta(b.UpperArmL, -0.1, -0.08, -ARM_DROP + 0.04);
-    applyBoneWorldDelta(b.LowerArmL, -0.28, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.24, 0.1, ARM_DROP - 0.04);
-    applyBoneWorldDelta(b.LowerArmR, -0.42, 0, 0);
-    applyBoneWorldDelta(b.UpperLegL, -0.04, 0.03, 0.03);
-    applyBoneWorldDelta(b.LowerLegL, 0.08, 0, 0);
-    applyBoneWorldDelta(b.UpperLegR, 0.04, -0.03, -0.03);
-    applyBoneWorldDelta(b.LowerLegR, 0.05, 0, 0);
+    rig.gait.initialized = false;
+    const look = Math.sin(t * 0.55);
+    setSpine(rig, 0.05, look * 0.2);
+    setHead(rig, 0.18 + Math.sin(t * 0.4) * 0.08, look * 0.45);
+    setArm(rig, 'R', 0.3, 0.08, 0.6, 0.3, 0.1);
+    setArm(rig, 'L', 0.05, 0.1, 0.25, 0.2);
+    setLeg(rig, 'L', -0.08, 0.08, 0, 0.06);
+    setLeg(rig, 'R', 0.08, 0.06, -0.14, 0.06);
+    curlHand(rig, 'R', 1.0);
+    curlHand(rig, 'L', 0.4);
     return;
   }
 
-  // Bipedal Stride: walk | carry_walk | play_tag | firefighter_advance
-  const isRun = pose === 'play_tag' || pose === 'firefighter_advance';
-  const freq = isRun ? 8.2 : 5.4;
-  const amp = isRun ? 0.62 : 0.44;
-  const s = Math.sin(phaseSec * freq);
-  const c = Math.cos(phaseSec * freq);
-  const sOpp = -s;
-
-  // Vertical gait bob grounded cleanly
-  rig.modelRoot.position.y =
-    rig.baseModelY +
-    (Math.abs(c) * (isRun ? 0.04 : 0.022) - (isRun ? 0.03 : 0.01)) * hScale;
-  applyBoneWorldDelta(b.Abdomen, isRun ? 0.14 : 0.05, s * 0.04, 0);
-  applyBoneWorldDelta(b.Chest, isRun ? 0.12 : 0.04, s * 0.08, 0);
-  applyBoneWorldDelta(b.Neck, isRun ? -0.08 : 0.02, Math.sin(phaseSec * 0.9) * 0.08, 0);
-
-  // Opposite thigh / knee / ankle kinematics
-  applyBoneWorldDelta(b.UpperLegL, s * amp, 0, 0.03);
-  applyBoneWorldDelta(b.UpperLegR, sOpp * amp, 0, -0.03);
-  applyBoneWorldDelta(b.LowerLegL, Math.max(0.06, -s * amp * 1.15 + (isRun ? 0.35 : 0.18)), 0, 0);
-  applyBoneWorldDelta(b.LowerLegR, Math.max(0.06, -sOpp * amp * 1.15 + (isRun ? 0.35 : 0.18)), 0, 0);
-  applyBoneWorldDelta(b.FootL, s * 0.18, 0, 0);
-  applyBoneWorldDelta(b.FootR, sOpp * 0.18, 0, 0);
-
-  if (pose === 'carry_walk') {
-    // Both forearms angled cleanly upward supporting basket/cooler while walking
-    applyBoneWorldDelta(b.UpperArmL, -0.48 + sOpp * 0.08, -0.16, -ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmL, -0.95, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.52 + s * 0.08, 0.16, ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmR, -0.98, 0, 0);
-  } else if (pose === 'firefighter_advance') {
-    // Carrying charged attack nozzle in right arm while running
-    applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.75, -0.06, -ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmL, -0.92, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.78 + s * 0.12, 0.14, ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmR, -0.78, 0, 0);
-  } else {
-    applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.78, -0.04, -ARM_DROP + 0.02);
-    applyBoneWorldDelta(b.UpperArmR, s * amp * 0.78, 0.04, ARM_DROP - 0.02);
-    applyBoneWorldDelta(b.LowerArmL, isRun ? -0.98 : -0.34, 0, 0);
-    applyBoneWorldDelta(b.LowerArmR, isRun ? -0.98 : -0.34, 0, 0);
+  // ── Seated in the SUV: upright, hands resting on the thighs ──
+  if (pose === 'sit_car') {
+    rig.gait.initialized = false;
+    const seatH = shinLength + 0.07 * hScale;
+    rig.modelRoot.position.y = rig.baseModelY - (hipsHeight - seatH);
+    setSpine(rig, -0.06, Math.sin(t * 0.3) * 0.04);
+    setHead(rig, 0.02, Math.sin(t * 0.4) * 0.15);
+    setLeg(rig, 'L', -1.45, 1.32, 0.05, 0.06);
+    setLeg(rig, 'R', -1.45, 1.28, 0.05, 0.06);
+    setArm(rig, 'L', 0.38, 0.05, 0.95, 0.4, 0.1);
+    setArm(rig, 'R', 0.38, 0.05, 0.95, 0.4, 0.1);
+    curlHand(rig, 'L', 0.3);
+    curlHand(rig, 'R', 0.3);
+    return;
   }
+
+  // ── Leaning over a table / car boot to pick up or set down an item ──
+  if (pose === 'reach_table') {
+    rig.gait.initialized = false;
+    const r = customReach > 0 ? Math.min(1, customReach) : 0.5 + 0.5 * Math.sin(t * 2.0);
+    setSpine(rig, 0.5 * r, 0);
+    setHead(rig, 0.25 * r, 0);
+    setLeg(rig, 'L', -0.06 * r, 0.12 * r, -0.06 * r, 0.05);
+    setLeg(rig, 'R', 0.04 * r, 0.08 * r, -0.1 * r, 0.05);
+    setArm(rig, 'L', 0.15 + 0.75 * r, 0.1, 0.35, 0.3, 0.15);
+    setArm(rig, 'R', 0.15 + 0.85 * r, 0.1, 0.3, 0.3, 0.15);
+    curlHand(rig, 'L', 0.5);
+    curlHand(rig, 'R', 0.6);
+    return;
+  }
+
+  // ── Locomotion: walk | carry_walk | play_tag (run) | firefighter_advance ──
+  const isRun = pose === 'play_tag' || pose === 'firefighter_advance';
+  const strideLen = (isRun ? 1.9 : 1.35) * hScale;
+  const { phase, move } = advanceGait(rig, t, strideLen);
+
+  if (move < 0.02) {
+    // Standing still (destination reached / waiting)
+    standIdle(rig, t);
+    if (pose === 'carry_walk') {
+      setArm(rig, 'L', 0.5, 0.1, 1.0, 0.2, 0.25);
+      setArm(rig, 'R', 0.5, 0.1, 1.0, 0.2, 0.25);
+      curlHand(rig, 'L', 1.0);
+      curlHand(rig, 'R', 1.0);
+    } else if (pose === 'carry_box') {
+      setSpine(rig, -0.06, 0);
+      setArm(rig, 'L', CARRY_BOX.forward, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+      setArm(rig, 'R', CARRY_BOX.forward, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+      curlHand(rig, 'L', 0.9);
+      curlHand(rig, 'R', 0.9);
+    } else if (pose === 'carry_side') {
+      setSpine(rig, 0.02, 0, CARRY_SIDE.lean);
+      setArm(rig, 'R', 0.0, CARRY_SIDE.abduct, 0.06, 0);
+      curlHand(rig, 'R', 1.1);
+    }
+    return;
+  }
+
+  const sPh = Math.sin(phase);
+  const legAmp = (isRun ? 0.68 : 0.4) * move;
+  const kneePeak = (isRun ? 1.65 : 1.0) * move;
+  const kneeStance = isRun ? 0.3 : 0.1;
+  const lean = (isRun ? 0.2 : pose === 'carry_walk' ? -0.03 : 0.05) * move;
+
+  const legSide = (side: Side, ph: number) => {
+    const thigh = -legAmp * Math.sin(ph);
+    const swing = Math.max(0, Math.cos(ph + 0.45));
+    const knee = kneeStance * move + kneePeak * swing * swing;
+    const foot = -(thigh + knee) * 0.85 + (isRun ? 0.1 : 0);
+    setLeg(rig, side, thigh, knee, foot, 0.025);
+  };
+  legSide('L', phase);
+  legSide('R', phase + Math.PI);
+
+  // Pelvis: lowest at double-support, highest at mid-stance
+  const legLen = hipsHeight * 0.95;
+  const dip = legLen * (1 - Math.cos(legAmp * Math.abs(sPh)));
+  const bounce = isRun ? Math.abs(Math.cos(phase)) * 0.05 * hScale * move : 0;
+  rig.modelRoot.position.y =
+    rig.baseModelY - dip - kneeStance * 0.04 * move + bounce;
+
+  setSpine(rig, lean + Math.abs(Math.cos(phase)) * 0.02, sPh * 0.1 * move);
+  setHead(rig, isRun ? -0.1 : 0.03, -sPh * 0.05 * move);
+
+  if (pose === 'carry_box') {
+    // Heavy box held in front by its side handles, body leaning back slightly
+    const bob = Math.cos(phase * 2) * 0.025;
+    setSpine(rig, -0.06 * move + Math.abs(Math.cos(phase)) * 0.015, sPh * 0.05 * move);
+    setArm(rig, 'L', CARRY_BOX.forward + bob, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+    setArm(rig, 'R', CARRY_BOX.forward + bob, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+    curlHand(rig, 'L', 0.9);
+    curlHand(rig, 'R', 0.9);
+  } else if (pose === 'carry_side') {
+    // Load hangs from the right hand by its handle; free arm swings, torso counter-leans
+    setSpine(rig, lean + Math.abs(Math.cos(phase)) * 0.02, sPh * 0.08 * move, CARRY_SIDE.lean);
+    setArm(rig, 'R', sPh * 0.05 * move, CARRY_SIDE.abduct, 0.06, 0);
+    const armAmp = 0.32 * move;
+    setArm(rig, 'L', -armAmp * sPh + 0.04, 0.12, 0.25 + Math.max(0, -sPh) * 0.25, 0.25);
+    curlHand(rig, 'R', 1.1);
+    curlHand(rig, 'L', 0.4);
+  } else if (pose === 'carry_walk') {
+    const bob = Math.cos(phase * 2) * 0.03;
+    setArm(rig, 'L', 0.5 + bob, 0.1, 1.0, 0.2, 0.25);
+    setArm(rig, 'R', 0.5 + bob, 0.1, 1.0, 0.2, 0.25);
+    curlHand(rig, 'L', 1.0);
+    curlHand(rig, 'R', 1.0);
+  } else if (pose === 'firefighter_advance') {
+    setArm(rig, 'R', 0.7, 0.1, 0.95, 0.3, 0.3);
+    setArm(rig, 'L', -0.45 * sPh * move + 0.1, 0.1, 1.3, 0.3);
+    curlHand(rig, 'R', 1.1);
+    curlHand(rig, 'L', 0.8);
+  } else {
+    const armAmp = (isRun ? 0.45 : 0.3) * move;
+    const elbowBase = isRun ? 1.2 : 0.25;
+    setArm(rig, 'L', -armAmp * sPh + 0.04, 0.09, elbowBase + Math.max(0, -sPh) * (isRun ? 0.2 : 0.25), 0.25);
+    setArm(rig, 'R', armAmp * sPh + 0.04, 0.09, elbowBase + Math.max(0, sPh) * (isRun ? 0.2 : 0.25), 0.25);
+    curlHand(rig, 'L', isRun ? 1.0 : 0.4);
+    curlHand(rig, 'R', isRun ? 1.0 : 0.4);
+  }
+}
+
+/** World-space point midway between both hands (for carried props). */
+export function getHandsMidpoint(rig: HumanRig, out: Vector3): Vector3 {
+  rig.root.updateMatrixWorld(true);
+  const a = rig.handMountL.getWorldPosition(new Vector3());
+  rig.handMountR.getWorldPosition(out);
+  return out.add(a).multiplyScalar(0.5);
+}
+
+/** World-space point on the character's upper back (for backpacks). */
+export function getBackPoint(rig: HumanRig, out: Vector3, backOffset = 0.16): Vector3 {
+  rig.root.updateMatrixWorld(true);
+  rig.backMount.getWorldPosition(out);
+  const fwd = new Vector3(0, 0, 1).applyQuaternion(rig.root.quaternion);
+  return out.addScaledVector(fwd, -backOffset * (rig.heightMeters / 1.75));
+}
+
+export interface PoseSpec {
+  pose: HumanPoseMode;
+  reach?: number;
+}
+
+/**
+ * Cross-fade between two poses (w = 0 -> a, w = 1 -> b). Used for sitting
+ * down / standing up, getting in and out of the car and bending to pick
+ * things up, so characters never snap between poses.
+ */
+export function animateHumanRigBlend(
+  rig: HumanRig,
+  a: PoseSpec,
+  b: PoseSpec,
+  w: number,
+  phaseSec: number
+): void {
+  if (w <= 0.001) {
+    animateHumanRig(rig, a.pose, phaseSec, a.reach ?? 0);
+    return;
+  }
+  if (w >= 0.999) {
+    animateHumanRig(rig, b.pose, phaseSec, b.reach ?? 0);
+    return;
+  }
+  const g = rig.gait;
+  const g0 = { ...g };
+  animateHumanRig(rig, a.pose, phaseSec, a.reach ?? 0);
+  const gA = { ...g };
+  const yA = rig.modelRoot.position.y;
+  const list = rig.boneList;
+  for (let i = 0; i < list.length; i++) rig.blendBuf[i].copy(list[i].bone.quaternion);
+  Object.assign(g, g0);
+  animateHumanRig(rig, b.pose, phaseSec, b.reach ?? 0);
+  // keep the locomotion side's gait bookkeeping (distance-driven stride)
+  if (LOCOMOTION_POSES.has(a.pose) && !LOCOMOTION_POSES.has(b.pose)) Object.assign(g, gA);
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i].bone.quaternion;
+    q.copy(rig.blendBuf[i].slerp(q, w));
+  }
+  rig.modelRoot.position.y = yA + (rig.modelRoot.position.y - yA) * w;
 }

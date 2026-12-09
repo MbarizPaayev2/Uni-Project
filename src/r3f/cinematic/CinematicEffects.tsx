@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef } from 'react';
+import { cinematicLights } from './PersistentCinematicLights';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
   AdditiveBlending,
@@ -179,9 +180,13 @@ const SCORCH_FRAG = `
     float mask = 1.0 - smoothstep(radiusMax * 0.45, max(0.02, radiusMax + edge), dist);
     if (mask < 0.02 || uCharAmount < 0.02) discard;
 
-    float cracks = pow(1.0 - abs(n(vLocalXZ * 0.65) * 2.0 - 1.0), 4.0);
+    // Sparse glowing cinders in smouldering patches (the old ridge-noise
+    // crack web read as squiggly "lava" lines across the forest floor)
+    float patchN = smoothstep(0.45, 0.78, n(vLocalXZ * 0.22 + vec2(1.7, 8.3)));
+    float cinder = smoothstep(0.68, 0.94, n(vLocalXZ * 2.1 + vec2(5.2, 3.9)));
+    float cracks = cinder * (0.3 + 0.7 * patchN);
     vec3 col = mix(vec3(0.05, 0.04, 0.035), vec3(0.14, 0.12, 0.11), n(vLocalXZ * 0.3) * 0.45);
-    float glow = cracks * uHotEmbers * (0.65 + 0.35 * sin(uTime * 5.0 + vLocalXZ.x));
+    float glow = cracks * uHotEmbers * 0.85 * (0.65 + 0.35 * sin(uTime * 5.0 + vLocalXZ.x * 3.1 + vLocalXZ.y * 2.3));
     col += vec3(1.0, 0.34, 0.03) * glow * mask;
 
     gl_FragColor = vec4(col, mask * 0.88);
@@ -223,8 +228,23 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   const steamCloudsRef = useRef<InstancedMesh | null>(null);
   const hoseDropsRef = useRef<InstancedMesh | null>(null);
   const heroEmberRef = useRef<InstancedMesh | null>(null);
+  // Lights are persistent (see PersistentCinematicLights) to avoid recompiles
   const campLightRef = useRef<PointLight | null>(null);
   const fireLightRef = useRef<PointLight | null>(null);
+  useEffect(() => {
+    campLightRef.current = cinematicLights.camp;
+    fireLightRef.current = cinematicLights.fire;
+    cinematicLights.camp?.position.set(CAMPFIRE_POS[0], CAMPFIRE_POS[1] + 0.7, CAMPFIRE_POS[2]);
+    cinematicLights.fire?.position.set(
+      WILDFIRE_CENTER_X,
+      sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) + 7,
+      WILDFIRE_CENTER_Z
+    );
+    return () => {
+      campLightRef.current = null;
+      fireLightRef.current = null;
+    };
+  }, []);
 
   const unitPlaneGeo = useMemo(() => new PlaneGeometry(1, 1), []);
 
@@ -689,28 +709,6 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     <group name="cinematic-story-effects">
       {/* Terrain-hugging dynamic charred burn patch under expanding wildfire */}
       <mesh position={[13, 0, 75.5]} geometry={scorchGeo} material={scorchMat} />
-
-      {/* Warm lights illuminating campsite & pine canopy */}
-      <pointLight
-        ref={campLightRef}
-        position={[CAMPFIRE_POS[0], CAMPFIRE_POS[1] + 0.7, CAMPFIRE_POS[2]]}
-        color="#ff8a34"
-        distance={14}
-        decay={2}
-        intensity={2}
-      />
-      <pointLight
-        ref={fireLightRef}
-        position={[
-          WILDFIRE_CENTER_X,
-          sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) + 7,
-          WILDFIRE_CENTER_Z,
-        ]}
-        color="#ff5a16"
-        distance={85}
-        decay={1.8}
-        intensity={0}
-      />
 
       {/* Campfire flames */}
       <instancedMesh

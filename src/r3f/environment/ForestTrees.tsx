@@ -106,7 +106,23 @@ export const ForestTrees: React.FC = () => {
           `#include <common>
            uniform float uTreeTime;
            varying vec3 vWoodBurn;
-           varying vec3 vWoodLocal;`
+           varying vec3 vWoodLocal;
+           float wHash(vec3 p) {
+             p = fract(p * 0.3183099 + 0.1);
+             p *= 17.0;
+             return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+           }
+           float wNoise(vec3 x) {
+             vec3 i = floor(x);
+             vec3 f = fract(x);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(mix(wHash(i), wHash(i + vec3(1.0, 0.0, 0.0)), f.x),
+                   mix(wHash(i + vec3(0.0, 1.0, 0.0)), wHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+               mix(mix(wHash(i + vec3(0.0, 0.0, 1.0)), wHash(i + vec3(1.0, 0.0, 1.0)), f.x),
+                   mix(wHash(i + vec3(0.0, 1.0, 1.0)), wHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+               f.z);
+           }`
         )
         .replace(
           '#include <color_fragment>',
@@ -119,13 +135,17 @@ export const ForestTrees: React.FC = () => {
           `#include <emissivemap_fragment>
            float barkGlow = vWoodBurn.y;
            if (barkGlow > 0.02) {
-             float cracks = smoothstep(0.45, 0.9, sin(vWoodLocal.y * 4.5 + vWoodLocal.x * 14.0));
-             float flicker = 0.72 + 0.28 * sin(uTreeTime * 6.5 + vWoodLocal.y * 2.0);
-             totalEmissiveRadiance += vec3(1.0, 0.34, 0.04) * barkGlow * (0.25 + cracks * 0.85) * flicker;
+             // Irregular glowing bark fissures (old sin() bands looked like candy stripes)
+             float n = wNoise(vWoodLocal * vec3(9.0, 2.4, 9.0));
+             float ridge = 1.0 - abs(n * 2.0 - 1.0);
+             float cracks = pow(ridge, 6.0);
+             float lowTrunk = 1.0 - smoothstep(1.2, 8.0, vWoodLocal.y) * 0.75;
+             float flicker = 0.75 + 0.25 * sin(uTreeTime * 6.5 + n * 6.2831);
+             totalEmissiveRadiance += vec3(1.0, 0.32, 0.04) * barkGlow * (0.04 + cracks * 0.95) * lowTrunk * flicker;
            }`
         );
     };
-    woodMat.customProgramCacheKey = () => `forest-wood-${qualityPreset}-v6`;
+    woodMat.customProgramCacheKey = () => `forest-wood-${qualityPreset}-v7`;
 
     const foliageMat = new MeshStandardMaterial({
       vertexColors: true,
@@ -246,8 +266,13 @@ export const ForestTrees: React.FC = () => {
 
   const lastCamPos = useRef(new Vector3(99999, 99999, 99999));
   const lastPreset = useRef<QualityPreset | null>(null);
+  const lastRepackTime = useRef(0);
+  const lastCamFwd = useRef<[number, number]>([0, 0]);
+  const lastLookingDown = useRef(false);
+  const camDirScratch = useMemo(() => new Vector3(), []);
   const lastTreeVersion = useRef(-1);
   const lastEpochRef = useRef(-1);
+  const lastResetSeqRef = useRef(-1);
   const whiteCol = useMemo(() => new Color(1, 1, 1), []);
 
   useEffect(() => {
@@ -274,12 +299,21 @@ export const ForestTrees: React.FC = () => {
     sharedWindUniform.value = Math.max(0, Math.min(1, store.params.windSpeed / 50));
 
     // 1. Handle clean simulation Reset without rebuilding geometries
-    if (store.runEpoch !== lastEpochRef.current) {
+    // (also when the fire state is reset in place, e.g. intro replay / seek —
+    // previously the trees stayed charred from the previous run)
+    const epochChanged = store.runEpoch !== lastEpochRef.current;
+    if (epochChanged || fireRuntimeState.resetSeq !== lastResetSeqRef.current) {
       lastEpochRef.current = store.runEpoch;
+      lastResetSeqRef.current = fireRuntimeState.resetSeq;
       treeBurnStates.fill(0);
       lastCamPos.current.set(99999, 99999, 99999); // Force full clean LOD repack with zeroed burn
-      fireRuntimeState.dirtyTreeCells.clear();
-      lastTreeVersion.current = fireRuntimeState.treeVisualVersion;
+      lastRepackTime.current = 0;
+      if (epochChanged) {
+        fireRuntimeState.dirtyTreeCells.clear();
+        lastTreeVersion.current = fireRuntimeState.treeVisualVersion;
+      }
+      // reset() already cleared stale dirty cells; any present now are fresh
+      // post-reset changes (e.g. a scrub re-simulation) and must be applied.
     }
 
     // 2. Apply incremental dirty-cell updates in O(dirtyCells) instead of scanning all 11,500 trees
@@ -367,11 +401,30 @@ export const ForestTrees: React.FC = () => {
       lastTreeVersion.current = fireRuntimeState.treeVisualVersion;
     }
 
-    // 3. Distance-based LOD rebuild ONLY when camera moves > 4m or quality preset changes
+    // 3. LOD + view-cone repack.
+    // PERF: a full repack touches every tree (~32k on High) and re-uploads the
+    // instance buffers. Previously it ran EVERY frame while the camera moved and
+    // drew every tree (incl. those behind the camera) -> ~3M triangles/frame.
+    // Now it repacks only after >12m of travel or a >8° turn, at most ~5x/s,
+    // and skips trees outside a generous horizontal view cone.
+    camera.getWorldDirection(camDirScratch);
+    const horizLen = Math.hypot(camDirScratch.x, camDirScratch.z);
+    const lookingDown = horizLen < 0.45;
+    const fwdX = lookingDown ? 0 : camDirScratch.x / horizLen;
+    const fwdZ = lookingDown ? 0 : camDirScratch.z / horizLen;
+    const turnDot = fwdX * lastCamFwd.current[0] + fwdZ * lastCamFwd.current[1];
+    const turned = lookingDown !== lastLookingDown.current || turnDot < 0.99;
+
     const movedSq = lastCamPos.current.distanceToSquared(camera.position);
-    if (movedSq < 16 && lastPreset.current === qualityPreset) {
+    const presetChanged = lastPreset.current !== qualityPreset;
+    const now = performance.now();
+    if (!presetChanged && ((movedSq < 144 && !turned) || now - lastRepackTime.current < 200)) {
       return;
     }
+    lastRepackTime.current = now;
+    lastCamFwd.current[0] = fwdX;
+    lastCamFwd.current[1] = fwdZ;
+    lastLookingDown.current = lookingDown;
 
     lastCamPos.current.copy(camera.position);
     lastPreset.current = qualityPreset;
@@ -383,6 +436,10 @@ export const ForestTrees: React.FC = () => {
 
     const camX = camera.position.x;
     const camZ = camera.position.z;
+    // Keep trees within ~78° of the view axis (screen half-width is ~42°),
+    // plus everything close to the camera so turning never reveals holes.
+    const coneCos = 0.2;
+    const nearKeepSq = 45 * 45;
 
     treeActiveTier.fill(-1);
 
@@ -398,6 +455,9 @@ export const ForestTrees: React.FC = () => {
         const dx = tree.x - camX;
         const dz = tree.z - camZ;
         const d2 = dx * dx + dz * dz;
+        if (!lookingDown && d2 > nearKeepSq && dx * fwdX + dz * fwdZ < coneCos * Math.sqrt(d2)) {
+          continue;
+        }
 
         const tier: LODTier = d2 < lod1Sq ? 0 : d2 < lod2Sq ? 1 : 2;
         const slot = counts[tier];

@@ -864,7 +864,7 @@ export const ScenarioMissionOverlay: React.FC = () => {
       {/* ── PAUSE MODAL ── */}
       {phase === 'PAUSED' && (
         <div
-          className="fixed inset-0 z-40 pointer-events-auto bg-forest-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-40 pointer-events-auto bg-forest-950/85 flex items-center justify-center p-4"
           data-testid="scenario-pause-modal"
         >
           <div className="w-full max-w-sm rounded-card bg-[rgba(10,26,13,0.95)] border border-forest-600/60 shadow-hud-panel p-6 space-y-5 text-center">
@@ -900,7 +900,7 @@ export const ScenarioMissionOverlay: React.FC = () => {
       {/* ── EVALUATION / OUTCOME DEBRIEF MODAL ── */}
       {(phase === 'COMPLETED' || phase === 'FAILED') && evaluation && gradeInfo && (
         <div
-          className="fixed inset-0 z-40 pointer-events-auto bg-forest-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+          className="fixed inset-0 z-40 pointer-events-auto bg-forest-950/[0.88] flex items-center justify-center p-3 sm:p-6"
           data-testid="scenario-results-modal"
         >
           <div className="w-full max-w-2xl max-h-[calc(100vh-3rem)] overflow-y-auto rounded-card bg-[rgba(10,26,13,0.96)] border border-forest-600/65 shadow-hud-panel p-5 sm:p-7 space-y-5">

@@ -13,6 +13,7 @@ import {
   SphereGeometry,
   Vector3,
 } from 'three';
+import { useCinematicStore } from '@/store/cinematicStore';
 import { useSimulationStore } from '@/store/simulationStore';
 
 // Afternoon mountain sky dome shader with soft solar scatter halo (no external HDR required)
@@ -66,6 +67,7 @@ export const ForestAtmosphere: React.FC = () => {
 
   const sunLightRef = useRef<DirectionalLight | null>(null);
   const lastShadowFocusRef = useRef(new Vector3(99999, 0, 99999));
+  const shadowFrameRef = useRef(0);
   const lookDirScratch = useMemo(() => new Vector3(), []);
   const focusScratch = useMemo(() => new Vector3(), []);
 
@@ -124,6 +126,9 @@ export const ForestAtmosphere: React.FC = () => {
 
   useEffect(() => {
     gl.shadowMap.enabled = castShadows;
+    // PERF: shadow map is re-rendered on demand (see useFrame) instead of
+    // every frame — the forest's casters are static outside the intro.
+    gl.shadowMap.autoUpdate = false;
     gl.shadowMap.needsUpdate = true;
   }, [gl, castShadows]);
 
@@ -141,6 +146,13 @@ export const ForestAtmosphere: React.FC = () => {
   useFrame(() => {
     const light = sunLightRef.current;
     if (!light || !castShadows) return;
+
+    // Moving casters (intro characters/vehicles, helicopter) need fresh
+    // shadows every frame; otherwise refresh ~every 4th frame.
+    shadowFrameRef.current = (shadowFrameRef.current + 1) % 4;
+    if (useCinematicStore.getState().status === 'PLAYING' || shadowFrameRef.current === 0) {
+      gl.shadowMap.needsUpdate = true;
+    }
 
     camera.getWorldDirection(lookDirScratch);
     // Project focus ~110m ahead of camera within world bounds
@@ -170,6 +182,7 @@ export const ForestAtmosphere: React.FC = () => {
       SUN_OFFSET[1],
       snappedZ + SUN_OFFSET[2]
     );
+    gl.shadowMap.needsUpdate = true;
   });
 
   return (

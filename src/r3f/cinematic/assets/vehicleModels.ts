@@ -4,7 +4,7 @@
 //     4 hinged side doors (Door_FL/FR/RL/RR), lifting Tailgate, LED lights
 //   - Euro 4x4 Fire Engine (/models/fire_engine.glb): 4-station 4x4 dual wheels,
 //     hinged crew doors (Door_FL/FR/RL/RR), pulsing BeaconRed/BeaconBlue strobes
-//   - Rescue 112 Helicopter (/models/helicopter.gltf + /models/bambi_bucket.glb):
+//   - Rescue 112 Helicopter (/models/helicopter.glb + /models/bambi_bucket.glb):
 //     Red/White rescue livery, centered main/tail rotors, pendulum Bambi bucket
 // ============================================================
 
@@ -124,6 +124,11 @@ export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
 
   const model = cloneIsolatedGLTF(suvGltf, true);
   chassisTiltGroup.add(model);
+  // Placeholder passenger heads baked into the model: the real family now
+  // rides in the seats, so hide them.
+  model.traverse((o) => {
+    if (o.name.startsWith('Head_')) o.visible = false;
+  });
 
   const wheelRollGroups: Object3D[] = [];
   for (const wName of ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR']) {
@@ -358,7 +363,7 @@ export async function loadAllVehicleFleet(): Promise<LoadedVehicleFleet | null> 
   const [suvGltf, truckGltf, heliGltf, bucketGltf] = await Promise.all([
     loadCinematicGLTF('/models/family_suv.glb'),
     loadCinematicGLTF('/models/fire_engine.glb'),
-    loadCinematicGLTF('/models/helicopter.gltf'),
+    loadCinematicGLTF('/models/helicopter.glb'),
     loadCinematicGLTF('/models/bambi_bucket.glb'),
   ]);
 

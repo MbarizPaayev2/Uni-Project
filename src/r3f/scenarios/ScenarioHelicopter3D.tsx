@@ -5,9 +5,7 @@ import { useFrame } from '@react-three/fiber';
 import {
   Group,
   InstancedMesh,
-  Material,
   Matrix4,
-  Mesh,
   MeshBasicMaterial,
   Quaternion,
   SphereGeometry,
@@ -25,16 +23,22 @@ import { useScenarioStore } from '@/store/scenarioStore';
 const FLIGHT_DURATION_SEC = 6.8;
 const DROP_COUNT = 54;
 
-function disposeObjectTree(root: Group) {
-  root.traverse((obj) => {
-    if (obj instanceof Mesh) {
-      obj.geometry?.dispose();
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) {
-        if (m && m instanceof Material) m.dispose();
-      }
-    }
-  });
+
+let heliAssemblyPromise: Promise<HelicopterAssembly> | null = null;
+
+/** Loads + builds the scenario helicopter once (shared by warm-up & scenarios). */
+export function preloadScenarioHelicopter(): Promise<HelicopterAssembly> {
+  if (!heliAssemblyPromise) {
+    heliAssemblyPromise = Promise.all([
+      loadCinematicGLTF('/models/helicopter.glb'),
+      loadCinematicGLTF('/models/bambi_bucket.glb'),
+    ]).then(([heliGltf, bucketGltf]) => {
+      const assembly = buildDetailedHelicopter(heliGltf, bucketGltf);
+      assembly.root.scale.setScalar(2.35);
+      return assembly;
+    });
+  }
+  return heliAssemblyPromise;
 }
 
 export const ScenarioHelicopter3D: React.FC = () => {
@@ -81,36 +85,30 @@ export const ScenarioHelicopter3D: React.FC = () => {
 
   const isHeliScenario = phase !== 'IDLE' && activeScenario !== null;
 
-  // Load real 3D Rescue 112 Helicopter + Bambi Bucket once when needed
+  // Attach the cached helicopter (built & shader-compiled once, reused across runs)
   useEffect(() => {
     const mountEl = mountRef.current;
     if (!isHeliScenario || !mountEl) return;
     let cancelled = false;
+    let attached: HelicopterAssembly | null = null;
 
-    async function load() {
-      const [heliGltf, bucketGltf] = await Promise.all([
-        loadCinematicGLTF('/models/helicopter.gltf'),
-        loadCinematicGLTF('/models/bambi_bucket.glb'),
-      ]);
+    preloadScenarioHelicopter().then((assembly) => {
       if (cancelled || !mountEl) return;
-
-      const assembly = buildDetailedHelicopter(heliGltf, bucketGltf);
-      assembly.root.scale.setScalar(2.35);
       assembly.root.position.copy(helipadPos);
-      heliRef.current = assembly;
+      assembly.root.rotation.set(0, 0, 0);
+      assembly.root.visible = true;
       mountEl.add(assembly.root);
+      attached = assembly;
+      heliRef.current = assembly;
       prevPosRef.current.copy(helipadPos);
-    }
-
-    load();
+    });
 
     return () => {
       cancelled = true;
-      if (heliRef.current) {
-        mountEl.remove(heliRef.current.root);
-        disposeObjectTree(heliRef.current.root);
-        heliRef.current = null;
-      }
+      // PERF: keep geometry/materials alive; disposing forced a full re-upload
+      // and shader recompile (a multi-second freeze) on every scenario entry.
+      if (attached) mountEl.remove(attached.root);
+      heliRef.current = null;
     };
   }, [isHeliScenario, helipadPos]);
 

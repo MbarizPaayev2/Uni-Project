@@ -5,6 +5,7 @@ import { SectionContainer } from '@/components/layout/SectionContainer';
 import { Badge } from '@/components/ui/Badge';
 import { WindIcon, AlertTriangleIcon } from '@/components/ui/Icons';
 import { SECTION_D_DATA, type SpreadFactorInfo } from '@/data/sections/educationalContent';
+import { SlopeFireDiagram } from './SlopeFireDiagram';
 
 export const SectionDSpreadFactors: React.FC = () => {
   const [activeId, setActiveId] = useState<SpreadFactorInfo['id']>('wind');
@@ -123,48 +124,15 @@ export const SectionDSpreadFactors: React.FC = () => {
             <div className="rounded-card border border-forest-700/60 bg-forest-900/50 p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-mono uppercase text-text-muted">
-                  Relyef və Külək Konveksiyası
+                  Yamacda Yanğın · {activeFactor.nameAz}
                 </span>
                 <WindIcon className="w-4 h-4 text-fire-400" />
               </div>
 
-              <svg
-                viewBox="0 0 380 185"
-                className="w-full h-auto"
-                role="img"
-                aria-label="Yoxuşda yuxarı və aşağı yanğın yayılması müqayisəsi"
-              >
-                {/* Uphill slope profile */}
-                <polygon
-                  points="20,165 20,150 220,45 360,45 360,165"
-                  fill="rgba(30,64,40,0.45)"
-                  stroke="#2d6a4f"
-                  strokeWidth="1.5"
-                />
-                {/* Fire origin mid-slope */}
-                <circle cx="115" cy="100" r="10" fill="rgba(232,93,4,0.3)" />
-                <circle cx="115" cy="100" r="4.5" fill="#e85d04" />
-                {/* Heat / Convection Arrow pointing upslope */}
-                <path
-                  d="M126 94 L205 53"
-                  stroke="#faa307"
-                  strokeWidth="2.5"
-                  strokeDasharray="5 4"
-                />
-                <polygon points="212,49 199,50 205,60" fill="#faa307" />
-                {/* Wind vectors */}
-                <path d="M35 65 L95 65" stroke="#52b788" strokeWidth="1.5" />
-                <polygon points="101,65 92,61 92,69" fill="#52b788" />
-                <text x="34" y="56" fill="#52b788" fontSize="10" fontFamily="monospace">
-                  KÜLƏK
-                </text>
-                <text x="148" y="40" fill="#faa307" fontSize="10" fontFamily="monospace">
-                  YOXUŞDA SÜRƏTLİ KONVEKSİYA
-                </text>
-                <text x="28" y="156" fill="#94a3b8" fontSize="10" fontFamily="monospace">
-                  Aşağı (yavaş yayılma)
-                </text>
-              </svg>
+              <SlopeFireDiagram
+                focus={activeId}
+                label={`Yamacda yanğın yayılması: ${activeFactor.nameAz}`}
+              />
 
               <div className="space-y-2 text-xs text-text-secondary border-t border-forest-700/50 pt-3">
                 <p>

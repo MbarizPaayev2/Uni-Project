@@ -1,13 +1,16 @@
 'use client';
 
-import React, { Component, Suspense, useState } from 'react';
+import React, { Component, Suspense, useEffect, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
+import { PerformanceMonitor } from '@react-three/drei';
 import { ACESFilmicToneMapping, PCFSoftShadowMap } from 'three';
 import { useSimulationStore } from '@/store/simulationStore';
 import { ForestEnvironment } from '@/r3f/environment/ForestEnvironment';
 import { FireSimulationVisuals } from '@/r3f/fire/FireSimulationVisuals';
 import { CinematicDirector } from '@/r3f/cinematic/CinematicDirector';
 import { ScenarioVisuals3D } from '@/r3f/scenarios/ScenarioVisuals3D';
+import { PersistentCinematicLights } from '@/r3f/cinematic/PersistentCinematicLights';
+import { ShaderWarmup } from '@/r3f/ShaderWarmup';
 import {
   CameraRig,
   DEFAULT_CAMERA_POSITION,
@@ -90,6 +93,12 @@ export function SceneCanvas({
 }: SceneCanvasProps) {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
   const [contextLost, setContextLost] = useState(false);
+  // Start FPS monitoring only after the initial asset/shader loading spike
+  const [monitorReady, setMonitorReady] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setMonitorReady(true), 8000);
+    return () => clearTimeout(id);
+  }, []);
 
   if (contextLost) {
     return <WebGLFallback />;
@@ -97,9 +106,9 @@ export function SceneCanvas({
 
   const dpr: [number, number] | number =
     qualityPreset === 'high'
-      ? [1, 2]
+      ? [1, 1.5] // PERF: was [1, 2] -> 4x pixels on retina/4K screens
       : qualityPreset === 'medium'
-      ? [1, 1.5]
+      ? [1, 1.25]
       : 1;
 
   return (
@@ -123,6 +132,9 @@ export function SceneCanvas({
           }}
           dpr={dpr}
           onCreated={({ gl }) => {
+            // PERF: in production don't force a synchronous shader-link status
+            // check (getProgramInfoLog) — it blocks until each program links.
+            gl.debug.checkShaderErrors = process.env.NODE_ENV !== 'production';
             gl.domElement.addEventListener(
               'webglcontextlost',
               (e) => {
@@ -134,6 +146,19 @@ export function SceneCanvas({
           }}
           style={{ width: '100%', height: '100%' }}
         >
+          {/* ── PERF: auto-lower quality when FPS stays low (never raises it back) ── */}
+          {monitorReady && (
+          <PerformanceMonitor
+            bounds={() => [40, 120]}
+            flipflops={2}
+            onDecline={() => {
+              const store = useSimulationStore.getState();
+              if (store.qualityPreset === 'high') store.setQualityPreset('medium');
+              else if (store.qualityPreset === 'medium') store.setQualityPreset('low');
+            }}
+          />
+          )}
+
           {/* ── Camera Framing & Controlled OrbitControls ── */}
           <CameraRig
             enableOrbitControls={enableOrbitControls}
@@ -142,6 +167,10 @@ export function SceneCanvas({
 
           {/* ── Phase 4 3D Forest Environment ── */}
           <ForestEnvironment />
+
+          {/* ── Intro lights kept mounted (avoids a full shader recompile at intro end) ── */}
+          <PersistentCinematicLights />
+          <ShaderWarmup />
 
           {/* ── Opening 3D Cinematic Story Sequence (Disposes cleanly after finish/skip) ── */}
           <CinematicDirector />

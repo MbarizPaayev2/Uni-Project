@@ -11,7 +11,7 @@
 //   Act 8 (190–200s):Final Message (Fade to Black + Handover)
 // ============================================================
 
-import { Vector3 } from 'three';
+import { CatmullRomCurve3, Vector3 } from 'three';
 import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
@@ -75,11 +75,65 @@ export interface CinematicStoryState {
 export const PICNIC_CENTER_X = 4.0;
 export const PICNIC_CENTER_Z = 96.5;
 
+// The SUV drives down the access road, stops past the clearing entrance and
+// reverses into its spot, so it ends up parked with the boot toward the camp
+// and the nose toward the road (it used to arrive nose-first and then flip
+// 180° in a single frame when it parked).
 export const SUV_PARKED_POS: [number, number, number] = [
-  -8.8,
-  sampleTerrainHeight(-8.8, 103.5),
-  103.5,
+  -3.8,
+  sampleTerrainHeight(-3.8, 101.0),
+  101.0,
 ];
+
+const flat = (pts: Array<[number, number]>) => pts.map(([x, z]) => new Vector3(x, 0, z));
+
+/** Forward along the road until just past the clearing entrance. */
+export const SUV_ARRIVE_CURVE = new CatmullRomCurve3(
+  flat([
+    [-36.0, 185],
+    [-25.0, 149],
+    [-16.2, 122],
+    [-13.8, 110],
+    [-13.7, 102],
+    [-14.0, 95.5],
+  ])
+);
+/** Reversing from the road into the parking spot. */
+export const SUV_REVERSE_CURVE = new CatmullRomCurve3(
+  flat([
+    [-14.0, 95.5],
+    [-13.6, 99.4],
+    [-11.2, 102.4],
+    [-7.4, 103.3],
+    [SUV_PARKED_POS[0], SUV_PARKED_POS[2]],
+  ])
+);
+/** Driving away, nose first, back up the road. */
+export const SUV_DEPART_CURVE = new CatmullRomCurve3(
+  flat([
+    [SUV_PARKED_POS[0], SUV_PARKED_POS[2]],
+    [-7.4, 103.4],
+    [-11.2, 105.3],
+    [-13.8, 110],
+    [-16.2, 122],
+    [-25.0, 149],
+    [-36.0, 185],
+  ])
+);
+const departStart = SUV_DEPART_CURVE.getPoint(0);
+const departAhead = SUV_DEPART_CURVE.getPoint(0.01);
+/** Heading of the parked SUV (nose toward the road). */
+export const SUV_PARK_YAW = Math.atan2(departAhead.x - departStart.x, departAhead.z - departStart.z);
+
+/** Car timing: forward arrival, stop, reverse in, park, leave. */
+export const SUV_TIMES = {
+  arriveStart: 24.0,
+  arriveEnd: 30.4,
+  reverseStart: 30.9,
+  reverseEnd: 33.7,
+  departStart: 76.0,
+  departEnd: 86.0,
+};
 
 export const POND_CENTER_POS: [number, number, number] = [
   15.5,
@@ -124,14 +178,14 @@ export const CINEMATIC_CAMERA_KEYFRAMES: CameraKeyframe[] = [
   { time: 24.0, pos: posRel(-2, 5.2, 118), target: posRel(-12, 1.5, 112) },
 
   // ACT 2 (24–60s): SUV arrives on lane -> doors open -> unload gear -> BBQ & happy picnic
-  { time: 33.0, pos: posRel(2.5, 3.5, 110), target: posRel(-8.8, 1.35, 103.5) },
-  { time: 43.0, pos: posRel(1.2, 2.8, 106.5), target: posRel(-5.2, 1.2, 101.2) },
+  { time: 33.0, pos: posRel(4.5, 3.4, 109.0), target: posRel(-4.6, 1.2, 101.4) },
+  { time: 43.0, pos: posRel(-0.6, 2.7, 105.8), target: posRel(1.6, 1.0, 98.2) },
   { time: 52.0, pos: posRel(11.6, 2.6, 102.8), target: posRel(4.0, 1.15, 97.4) },
   { time: 60.0, pos: posRel(9.4, 2.4, 101.6), target: posRel(3.2, 1.05, 98.0) },
 
   // ACT 3 (60–92s): Full cleanup -> SUV tailgate/doors close -> follow car departing -> return to embers
   { time: 68.0, pos: posRel(8.8, 2.9, 104.2), target: posRel(2.6, 1.0, 98.2) },
-  { time: 75.0, pos: posRel(0.8, 3.3, 106.5), target: posRel(-8.8, 1.35, 103.5) },
+  { time: 75.0, pos: posRel(3.6, 3.2, 107.0), target: posRel(-4.2, 1.25, 101.6) },
   { time: 83.5, pos: posRel(-11.0, 4.2, 110.0), target: posRel(-22.0, 1.3, 142.0) },
   { time: 92.0, pos: posRel(7.6, 2.5, 101.5), target: posRel(5.8, 0.75, 96.2) },
 
@@ -253,7 +307,7 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
 
   // Act 2–3: SUV Arrival -> Park -> Doors & Tailgate Open -> Unload -> Picnic -> Cleanup -> Leave
   const suvVisible = t >= 23.5 && t <= 86.5;
-  const carArrivalT = smoothstep(24.0, 33.2, t);
+  const carArrivalT = smoothstep(24.0, 33.7, t);
   const carDepartureT = smoothstep(76.0, 86.0, t);
 
   const openArrive = smoothstep(33.4, 35.4, t) * (1 - smoothstep(43.5, 45.8, t));
@@ -265,7 +319,8 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
   );
 
   const setupStageT = smoothstep(35.0, 45.0, t);
-  const bbqActiveT = smoothstep(44.5, 48.0, t) * (1 - smoothstep(66.0, 68.0, t));
+  // Father lights the fire pit (~49 s) and then the grill (~52 s)
+  const bbqActiveT = smoothstep(52.2, 54.5, t) * (1 - smoothstep(59.6, 61.6, t));
 
   const familyVisible = t >= 34.0 && t <= 76.2;
   const familyAlpha =
@@ -281,7 +336,7 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
 
   // Coals ignite during Act 2 setup & stay actively smoldering/burning after family departs!
   const campfireLevel =
-    smoothstep(43.0, 47.0, t) *
+    smoothstep(49.3, 52.5, t) *
     mixNum(1.0, 0.78, smoothstep(62.0, 92.0, t)) *
     mixNum(1.0, 0.16, smoothstep(138.0, 178.0, t));
 
