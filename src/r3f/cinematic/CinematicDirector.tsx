@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef } from 'react';
+import { cinematicLights } from './PersistentCinematicLights';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
   CatmullRomCurve3,
@@ -26,6 +27,8 @@ import {
 } from './assets/campProps';
 import {
   animateHumanRig,
+  getHandsMidpoint,
+  getBackPoint,
   loadAllCharacterRigs,
   type LoadedHumanRoster,
 } from './assets/humanModels';
@@ -110,6 +113,12 @@ export const CinematicDirector: React.FC = () => {
     new Vector3(),
   ]);
   const beaconLightRef = useRef<PointLight | null>(null);
+  useEffect(() => {
+    beaconLightRef.current = cinematicLights.beacon;
+    return () => {
+      beaconLightRef.current = null;
+    };
+  }, []);
 
   // Rolling odometer state & live simulation sync guards
   const prevCarPosRef = useRef<Vector3 | null>(null);
@@ -123,6 +132,7 @@ export const CinematicDirector: React.FC = () => {
   const dryGrassBaseCol = useMemo(() => new Color('#c29b45'), []);
   const dryGrassScorchCol = useMemo(() => new Color('#633b14'), []);
   const dryGrassCharCol = useMemo(() => new Color('#191512'), []);
+  const carryScratch = useMemo(() => new Vector3(), []);
   const scratchDir1 = useMemo(() => new Vector3(), []);
   const scratchDir2 = useMemo(() => new Vector3(), []);
 
@@ -494,22 +504,15 @@ export const CinematicDirector: React.FC = () => {
         animateHumanRig(roster.father, 'carry_walk', t);
       }
 
-      // Cooler tracked directly with Father's hands during unload & cleanup!
+      // Cooler held between Father's hands while carried (follows his facing)
       camp.coolerGroup.visible = arriveU > 0.08 && dep < 0.88;
-      if (arriveU < 0.98) {
-        camp.coolerGroup.position.set(
-          roster.father.root.position.x - 0.3,
-          roster.father.root.position.y + 0.72,
-          roster.father.root.position.z - 0.1
-        );
-      } else if (dep > 0.02) {
-        camp.coolerGroup.position.set(
-          roster.father.root.position.x - 0.35,
-          roster.father.root.position.y + 0.72,
-          roster.father.root.position.z - 0.15
-        );
+      if (arriveU < 0.98 || dep > 0.02) {
+        getHandsMidpoint(roster.father, carryScratch);
+        camp.coolerGroup.position.set(carryScratch.x, carryScratch.y - 0.27, carryScratch.z);
+        camp.coolerGroup.quaternion.copy(roster.father.root.quaternion);
       } else {
         camp.coolerGroup.position.set(coolerX, sampleTerrainHeight(coolerX, coolerZ), coolerZ);
+        camp.coolerGroup.rotation.set(0, 0.22, 0);
       }
 
       // ── Mother: Exits SUV -> Seated at Chair/Table -> gathers Plates & Basket -> Car ──
@@ -547,27 +550,22 @@ export const CinematicDirector: React.FC = () => {
       }
 
       camp.basketGroup.visible = arriveU > 0.08 && dep < 0.88;
-      if (arriveU < 0.98) {
-        camp.basketGroup.position.set(
-          roster.mother.root.position.x - 0.25,
-          roster.mother.root.position.y + 0.78,
-          roster.mother.root.position.z
-        );
-      } else if (dep > 0.02) {
-        camp.basketGroup.position.set(
-          roster.mother.root.position.x - 0.25,
-          roster.mother.root.position.y + 0.78,
-          roster.mother.root.position.z
-        );
+      if (arriveU < 0.98 || dep > 0.02) {
+        getHandsMidpoint(roster.mother, carryScratch);
+        camp.basketGroup.position.set(carryScratch.x, carryScratch.y - 0.2, carryScratch.z);
+        camp.basketGroup.quaternion.copy(roster.mother.root.quaternion);
       } else {
         camp.basketGroup.position.set(basketHomeX, sampleTerrainHeight(basketHomeX, basketHomeZ), basketHomeZ);
+        camp.basketGroup.rotation.set(0, 0, 0);
       }
 
       // ── Son: Exits SUV -> Plays near clearing edge -> grabs Backpack -> Car ──
       const playEnd = Math.max(45.0, Math.min(60.0, t));
       const playPhase = playEnd * 0.85;
-      const sPlayX = PICNIC_CENTER_X + 2.6 + Math.cos(playPhase) * 1.65;
-      const sPlayZ = PICNIC_CENTER_Z + 2.6 + Math.sin(playPhase) * 1.3;
+      // Play circle sits behind the camp (it used to cross the Act 2/3 camera
+      // path, so the boy's head filled the bottom of the frame).
+      const sPlayX = PICNIC_CENTER_X + 1.0 + Math.cos(playPhase) * 1.5;
+      const sPlayZ = PICNIC_CENTER_Z - 3.9 + Math.sin(playPhase) * 1.1;
       const packX = matX + 0.82;
       const packZ = matZ + 0.4;
 
@@ -579,7 +577,7 @@ export const CinematicDirector: React.FC = () => {
         animateHumanRig(roster.son, 'carry_walk', t + 0.25);
       } else if (cleanup < 0.02) {
         roster.son.root.position.set(sPlayX, sampleTerrainHeight(sPlayX, sPlayZ), sPlayZ);
-        roster.son.root.rotation.y = Math.atan2(-Math.sin(playPhase) * 1.65, Math.cos(playPhase) * 1.3);
+        roster.son.root.rotation.y = Math.atan2(-Math.sin(playPhase) * 1.5, Math.cos(playPhase) * 1.1);
         animateHumanRig(roster.son, 'play_tag', t);
       } else if (dep < 0.02) {
         const toPack = smooth(cleanup * 1.35);
@@ -597,21 +595,16 @@ export const CinematicDirector: React.FC = () => {
         animateHumanRig(roster.son, 'carry_walk', t + 0.25);
       }
 
+      // Backpack worn on Son's back while walking to/from the car
       camp.backpackGroup.visible = arriveU > 0.08 && dep < 0.88;
-      if (arriveU < 0.98) {
-        camp.backpackGroup.position.set(
-          roster.son.root.position.x + 0.14,
-          roster.son.root.position.y + 0.68,
-          roster.son.root.position.z + 0.14
-        );
-      } else if (dep > 0.02) {
-        camp.backpackGroup.position.set(
-          roster.son.root.position.x + 0.14,
-          roster.son.root.position.y + 0.68,
-          roster.son.root.position.z + 0.14
-        );
+      if (arriveU < 0.98 || dep > 0.02) {
+        getBackPoint(roster.son, carryScratch, 0.17);
+        camp.backpackGroup.position.set(carryScratch.x, carryScratch.y - 0.3, carryScratch.z);
+        camp.backpackGroup.quaternion.copy(roster.son.root.quaternion);
+        camp.backpackGroup.rotateY(Math.PI);
       } else {
         camp.backpackGroup.position.set(packX, sampleTerrainHeight(packX, packZ), packZ);
+        camp.backpackGroup.rotation.set(0, -0.65, 0);
       }
 
       // ── Daughter: Exits SUV -> Seated on Checkered Mat -> cleans pack -> Car ──
@@ -653,13 +646,13 @@ export const CinematicDirector: React.FC = () => {
 
       camp.backpackSmallGroup.visible = arriveU > 0.08 && dep < 0.88;
       if (arriveU < 0.98 || dep > 0.02) {
-        camp.backpackSmallGroup.position.set(
-          roster.daughter.root.position.x + 0.1,
-          roster.daughter.root.position.y + 0.58,
-          roster.daughter.root.position.z + 0.12
-        );
+        getBackPoint(roster.daughter, carryScratch, 0.15);
+        camp.backpackSmallGroup.position.set(carryScratch.x, carryScratch.y - 0.26, carryScratch.z);
+        camp.backpackSmallGroup.quaternion.copy(roster.daughter.root.quaternion);
+        camp.backpackSmallGroup.rotateY(Math.PI);
       } else {
         camp.backpackSmallGroup.position.set(smallPackX, sampleTerrainHeight(smallPackX, smallPackZ), smallPackZ);
+        camp.backpackSmallGroup.rotation.set(0, 0.45, 0);
       }
     } else {
       camp.coolerGroup.visible = false;
@@ -931,7 +924,6 @@ export const CinematicDirector: React.FC = () => {
   return (
     <group name="cinematic-intro-stage">
       <group ref={stageGroupRef} />
-      <pointLight ref={beaconLightRef} distance={26} decay={2} intensity={0} />
       <CinematicEffects
         storyRef={storyRef}
         elapsedRef={elapsedRef}

@@ -72,6 +72,8 @@ class FireRuntimeState {
   public terrainTextureVersion = 0;
   public overlayTextureVersion = 0;
   public treeVisualVersion = 0;
+  /** Incremented on every reset() so visual layers can drop cached burn state. */
+  public resetSeq = 0;
   public readonly dirtyTreeCells = new Set<number>();
 
   /** Ephemeral 3D interaction & burst state (read inside useFrame at 60 FPS) */
@@ -100,6 +102,7 @@ class FireRuntimeState {
   }
 
   public reset(): void {
+    this.resetSeq += 1;
     this.cellStage.fill(0);
     this.cellIntensity.fill(0);
     this.cellBurnProgress.fill(0);

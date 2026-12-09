@@ -44,8 +44,6 @@ export default function HomePage() {
   const { activeSection, scrollToSection } = useActiveSection(SECTION_IDS);
   const isMobile = useMobileDetect();
   const reducedMotion = useReducedMotion();
-  useSimulationWorker();
-  useScenarioRunner();
 
   const [orbitActive, setOrbitActive] = useState(false);
   const [presenterMode, setPresenterMode] = useState(false);
@@ -177,6 +175,7 @@ export default function HomePage() {
 
   return (
     <div className="relative min-h-screen bg-forest-950 text-text-primary">
+      <SimulationBridges />
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-hud focus:bg-forest-900 focus:text-white focus:border focus:border-fire-500"
@@ -275,6 +274,17 @@ export default function HomePage() {
       </main>
     </div>
   );
+}
+
+/**
+ * PERF: these hooks subscribe to per-tick simulation state. Hosting them in
+ * HomePage re-rendered the ENTIRE page (all 10 sections + overlays) on every
+ * simulation tick; isolated here, only this null component re-renders.
+ */
+function SimulationBridges() {
+  useSimulationWorker();
+  useScenarioRunner();
+  return null;
 }
 
 function CanvasLoadingFallback() {

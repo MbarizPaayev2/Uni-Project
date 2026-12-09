@@ -90,9 +90,9 @@ export function buildDirtRoadGeometry(): BufferGeometry {
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const rutCol = new Color('#584836');
-  const crownCol = new Color('#716049');
-  const edgeCol = new Color('#626342');
+  const rutCol = new Color('#7a6648');
+  const crownCol = new Color('#94805f');
+  const edgeCol = new Color('#727049');
   const tmp = new Color();
 
   const colsPerRow = 5;
@@ -107,7 +107,7 @@ export function buildDirtRoadGeometry(): BufferGeometry {
       const u = (j / (colsPerRow - 1)) * 2 - 1;
       const wx = p.x + normalX * halfW * u;
       const wz = p.z + normalZ * halfW * u;
-      const crownHeight = Math.abs(u) > 0.85 ? 0.02 : 0.34 - Math.abs(u) * 0.1;
+      const crownHeight = Math.abs(u) > 0.85 ? 0.05 : 0.14 - Math.abs(u) * 0.05;
       const wy = sampleTerrainHeight(wx, wz) + crownHeight;
       positions.push(wx, wy, wz);
 
@@ -386,10 +386,12 @@ export async function buildCampSiteAssembly(
   if (fallenLogGltf) {
     const flog = cloneIsolatedGLTF(fallenLogGltf, true);
     normalizePropToWidth(flog, 2.8);
-    const lx = picnicCenterX + 3.8;
-    const lz = picnicCenterZ + 3.6;
+    // Placed behind the camp (was right in the Act 2/3 camera path and the
+    // son's play circle, filling the foreground with a giant log).
+    const lx = picnicCenterX - 9.5;
+    const lz = picnicCenterZ - 6.5;
     flog.position.set(lx, sampleTerrainHeight(lx, lz) - 0.04, lz);
-    flog.rotation.y = 0.55;
+    flog.rotation.y = 1.15;
     root.add(flog);
   }
 

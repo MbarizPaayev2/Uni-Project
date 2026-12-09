@@ -24,24 +24,21 @@ import {
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useScenarioStore } from '@/store/scenarioStore';
 import { useSimulationStore } from '@/store/simulationStore';
-import type { QualityPreset } from '@/types';
 import {
   fbm2D,
   sampleForestDensityMask,
   sampleTerrainHeight,
+  TERRAIN_MESH_SEGMENTS,
   sampleTerrainSlopeDegrees,
 } from './terrainMath';
 import { getForestTextures } from './proceduralTextures';
 
-const TERRAIN_SEGMENTS: Record<QualityPreset, number> = {
-  high: 180,
-  medium: 128,
-  low: 84,
-};
 
 export const ForestTerrain: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
-  const segments = TERRAIN_SEGMENTS[qualityPreset];
+  // Fixed resolution: every prop/character samples this exact surface
+  // (see sampleTerrainHeight), so it must not change with the quality preset.
+  const segments = TERRAIN_MESH_SEGMENTS;
 
   const textures = useMemo(() => getForestTextures(), []);
   const normalScale = useMemo(() => new Vector2(0.7, 0.7), []);
@@ -197,17 +194,20 @@ export const ForestTerrain: React.FC = () => {
            float coalGlow = burnSampleCached.r * clamp(1.0 - wetSampleCached * 1.15, 0.0, 1.0);
            if (coalGlow > 0.05) {
              // Crisp narrow charcoal coal seams & glowing cinder specks (no spotted blobs)
-             float ridgeNoise = 1.0 - abs(tNoise(vTerrainWorldPos.xz * 0.85) * 2.0 - 1.0);
-             float fineCrack = pow(clamp(ridgeNoise, 0.0, 1.0), 4.5);
+             // Scattered glowing cinders in smouldering patches (the old ridge-noise
+             // seam network read as a squiggly "lava web")
+             float patchMask = smoothstep(0.45, 0.75, tNoise(vTerrainWorldPos.xz * 0.21 + vec2(7.3, -2.1)));
+             float cinder = smoothstep(0.7, 0.93, tNoise(vTerrainWorldPos.xz * 1.9 + vec2(3.1, 5.7)));
+             float fineCrack = cinder * (0.35 + 0.65 * patchMask);
              float pulse = 0.72 + 0.28 * sin(uFireTime * 5.2 + vTerrainWorldPos.x * 0.5 + vTerrainWorldPos.z * 0.4);
              vec3 deepEmber = vec3(0.68, 0.11, 0.008);
              vec3 brightCinder = vec3(1.0, 0.42, 0.04);
              vec3 emberCol = mix(deepEmber, brightCinder, fineCrack);
-             totalEmissiveRadiance += emberCol * pow(coalGlow, 1.35) * (0.08 + fineCrack * 0.82) * pulse;
+             totalEmissiveRadiance += emberCol * pow(coalGlow, 1.35) * (0.05 + fineCrack * 0.7) * pulse;
            }`
         );
     };
-    mat.customProgramCacheKey = () => `forest-terrain-${qualityPreset}-v6`;
+    mat.customProgramCacheKey = () => `forest-terrain-${qualityPreset}-v8`;
     return mat;
   }, [qualityPreset, textures, normalScale, burnTexture, scenarioOverlayTexture, sharedTimeUniform]);
 

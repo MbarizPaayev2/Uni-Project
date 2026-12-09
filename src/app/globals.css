@@ -112,9 +112,11 @@ canvas {
 
 /* ─── Utility Layer Extras ───────────────────────────────────── */
 @layer utilities {
+  /* PERF: was blur(12px). A backdrop blur over the always-animating WebGL
+     canvas must be recomputed every frame; HUD panels are already ~90%
+     opaque, so the blur was nearly invisible but costly on integrated GPUs. */
   .backdrop-blur-hud {
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: none;
   }
 
   .text-gradient-fire {

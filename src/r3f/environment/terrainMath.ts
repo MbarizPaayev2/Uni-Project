@@ -7,7 +7,7 @@
 //   - Future Phase 5 fire alignment
 // ============================================================
 
-import { WORLD_HALF_SIZE } from '@/lib/worldGrid';
+import { TERRAIN_SKIRT_SIZE, WORLD_HALF_SIZE } from '@/lib/worldGrid';
 
 // ─── Deterministic PRNG (Mulberry32) ───────────────────────────
 export function createSeededRng(seed: number): () => number {
@@ -101,7 +101,8 @@ export function ridged2D(x: number, z: number, octaves = 3): number {
  * Samples realistic mountain-valley elevation in meters at world (x, z).
  * Central valley sits around +4..+18m; surrounding foothills & ridges rise +45..+95m.
  */
-export function sampleTerrainHeight(x: number, z: number): number {
+/** Exact analytic height (smooth). Used to build the terrain mesh vertices. */
+export function sampleTerrainHeightAnalytic(x: number, z: number): number {
   // Organic domain warp breaks up axis alignment
   const warpX = fbm2D(x * 0.0016 + 11.3, z * 0.0016 - 4.7, 2) * 115;
   const warpZ = fbm2D(x * 0.0016 - 7.1, z * 0.0016 + 19.2, 2) * 115;
@@ -148,6 +149,56 @@ export function sampleTerrainHeight(x: number, z: number): number {
   return Math.max(0.5, rawHeight - pondDip);
 }
 
+// ─── Rendered-surface height sampler ──────────────────────────
+// The terrain is drawn as a PlaneGeometry grid (~15 m cells). Between grid
+// vertices the drawn surface is a flat triangle, NOT the smooth analytic
+// function, so objects placed with the analytic height floated or sank by up
+// to ~1 m (the access road was almost fully buried). Everything now samples
+// the exact triangles that are rendered.
+export const TERRAIN_MESH_SEGMENTS = 180;
+const GRID_N = TERRAIN_MESH_SEGMENTS + 1;
+const CELL = TERRAIN_SKIRT_SIZE / TERRAIN_MESH_SEGMENTS;
+const HALF = TERRAIN_SKIRT_SIZE / 2;
+let heightGrid: Float32Array | null = null;
+
+/** Heights at every terrain mesh vertex (row-major: iz * GRID_N + ix). */
+export function getTerrainHeightGrid(): Float32Array {
+  if (heightGrid) return heightGrid;
+  const g = new Float32Array(GRID_N * GRID_N);
+  for (let iz = 0; iz < GRID_N; iz++) {
+    const z = iz * CELL - HALF;
+    for (let ix = 0; ix < GRID_N; ix++) {
+      g[iz * GRID_N + ix] = sampleTerrainHeightAnalytic(ix * CELL - HALF, z);
+    }
+  }
+  heightGrid = g;
+  return g;
+}
+
+/** Height of the RENDERED terrain surface at world (x, z). */
+export function sampleTerrainHeight(x: number, z: number): number {
+  const fx = (x + HALF) / CELL;
+  const fz = (z + HALF) / CELL;
+  if (fx < 0 || fz < 0 || fx >= TERRAIN_MESH_SEGMENTS || fz >= TERRAIN_MESH_SEGMENTS) {
+    return sampleTerrainHeightAnalytic(x, z);
+  }
+  const g = getTerrainHeightGrid();
+  const ix = Math.floor(fx);
+  const iz = Math.floor(fz);
+  const u = fx - ix;
+  const v = fz - iz;
+  const i00 = iz * GRID_N + ix;
+  const ha = g[i00]; // (ix, iz)
+  const hd = g[i00 + 1]; // (ix+1, iz)
+  const hb = g[i00 + GRID_N]; // (ix, iz+1)
+  const hc = g[i00 + GRID_N + 1]; // (ix+1, iz+1)
+  // PlaneGeometry splits each cell along the (ix, iz+1)-(ix+1, iz) diagonal
+  if (u + v <= 1) {
+    return ha + (hd - ha) * u + (hb - ha) * v;
+  }
+  return hc + (hb - hc) * (1 - u) + (hd - hc) * (1 - v);
+}
+
 /**
  * Computes normalized terrain surface normal at world (x, z) via central finite differences.
  */
@@ -156,10 +207,10 @@ export function sampleTerrainNormal(
   z: number,
   eps = 2.0
 ): [number, number, number] {
-  const hL = sampleTerrainHeight(x - eps, z);
-  const hR = sampleTerrainHeight(x + eps, z);
-  const hD = sampleTerrainHeight(x, z - eps);
-  const hU = sampleTerrainHeight(x, z + eps);
+  const hL = sampleTerrainHeightAnalytic(x - eps, z);
+  const hR = sampleTerrainHeightAnalytic(x + eps, z);
+  const hD = sampleTerrainHeightAnalytic(x, z - eps);
+  const hU = sampleTerrainHeightAnalytic(x, z + eps);
 
   const nx = hL - hR;
   const ny = 2 * eps;
