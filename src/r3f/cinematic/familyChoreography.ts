@@ -663,12 +663,10 @@ export class FamilyChoreography {
     da.move([daughterSit[0] - 0.05, daughterSit[1] + 0.05]);
     const daPackDown = da.reach(daughterPack, 'ground');
     const daPlateOut = da.reach(tables.plateMat ?? daughterFace, 'ground', 'walk', 0.8);
-    const daBottleOut = da.reach(tables.bottleMat ?? daughterFace, 'ground', 'walk', 0.8);
     da.sitDown(daughterSit, daughterFace, 'eat_sit_mat');
     da.wait(CLEANUP, 'eat_sit_mat', daughterFace);
     da.standUp([daughterSit[0] - 0.05, daughterSit[1] + 0.05], 'eat_sit_mat');
     const daPlateIn = da.reach(tables.plateMat ?? daughterFace, 'ground', 'walk', 0.8);
-    const daBottleIn = da.reach(tables.bottleMat ?? daughterFace, 'ground', 'walk', 0.8);
     const daPackUp = da.reach(daughterPack, 'ground');
     da.move(blanketEdge);
     const daFold0 = da.t;
@@ -764,9 +762,14 @@ export class FamilyChoreography {
       const restH: Holder = onGround
         ? { k: 'ground', x: home[0], z: home[1], yaw: 0, lift: it.id === 'trash' ? 0 : 0.05 }
         : { k: 'table', x: home[0], z: home[1], yaw: 0 };
-      if (it.id === 'plateMat' || it.id === 'bottleMat') {
-        const tOut = it.id === 'plateMat' ? daPlateOut : daBottleOut;
-        const tIn = it.id === 'plateMat' ? daPlateIn : daBottleIn;
+      if (it.id === 'bottleMat') {
+        // removed: the bottle on the mat clipped through the sitting daughter
+        addProp(it.group, 0, [ev(-1, { k: 'hidden' }, 0)]);
+        continue;
+      }
+      if (it.id === 'plateMat') {
+        const tOut = daPlateOut;
+        const tIn = daPlateIn;
         addProp(it.group, 0, [
           ev(-1, { k: 'hidden' }, 0),
           ev(tOut - 0.3, { k: 'into', container: 'backpackSmall' }, 0),
