@@ -5,7 +5,7 @@
 // leaf litter, soil horizons and branching root systems. The selected
 // stratum is highlighted and shows how that fire type actually burns.
 
-import React, { useId, useMemo } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { blobPath, f1, flamePath, mulberry32, tierPath } from './diagramArt';
 
 export type StratumId = 'ground' | 'surface' | 'crown';
@@ -60,6 +60,15 @@ interface Props {
 
 export const ForestStratumDiagram: React.FC<Props> = ({ selected, label }) => {
   const uid = useId().replace(/:/g, '');
+  // Small screens: zoom onto the trees so labels stay readable
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 640px)');
+    const on = () => setCompact(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
   const id = (n: string) => `${uid}-${n}`;
   const crown = selected === 'crown';
   const surface = selected === 'surface';
@@ -184,7 +193,7 @@ export const ForestStratumDiagram: React.FC<Props> = ({ selected, label }) => {
   const bandStroke = (on: boolean, hex: string) => (on ? hex : 'rgba(45,106,79,0.25)');
 
   return (
-    <svg viewBox={`0 0 ${W} 230`} className="w-full h-auto" role="img" aria-label={label}>
+    <svg viewBox={compact ? `206 0 ${W - 206} 230` : `0 0 ${W} 230`} className="w-full h-auto" role="img" aria-label={label}>
       <defs>
         <linearGradient id={id('sky')} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor={crown ? '#3a1408' : '#0f1d14'} />
@@ -460,10 +469,10 @@ export const ForestStratumDiagram: React.FC<Props> = ({ selected, label }) => {
       ].map((l) => (
         <text
           key={l.t}
-          x="16"
+          x={compact ? 212 : 16}
           y={l.y}
           fill="#e2e8f0"
-          fontSize="11"
+          fontSize={compact ? 13 : 11}
           fontFamily="monospace"
           stroke="#0b120c"
           strokeWidth="3"
