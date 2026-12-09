@@ -30,6 +30,10 @@ export type HumanPoseMode =
   | 'play_tag'
   | 'cleanup_reach'
   | 'carry_walk'
+  | 'carry_box'
+  | 'carry_side'
+  | 'reach_table'
+  | 'sit_car'
   | 'walk'
   | 'firefighter_advance'
   | 'firefighter_hose'
@@ -63,6 +67,9 @@ export interface HumanRig {
     lastX: number;
     lastZ: number;
   };
+  /** Flat bone list + scratch buffer used for pose cross-fades. */
+  boneList: BoneBindData[];
+  blendBuf: Quaternion[];
 }
 
 const ROLE_CONFIG: Record<
@@ -398,6 +405,8 @@ export function buildCharacterRigFromGLTF(
     baseModelY,
     dims,
     gait: { initialized: false, phase: 0, move: 0, lastT: 0, lastX: 0, lastZ: 0 },
+    boneList: Object.values(bones),
+    blendBuf: Object.values(bones).map(() => new Quaternion()),
   };
 }
 
@@ -446,6 +455,20 @@ type Side = 'L' | 'R';
 
 /** Roll that brings a T-pose upper arm down beside the body. */
 const ARM_HANG = 1.5;
+
+/** Two-handed front carry (cooler held by its side handles). */
+export const CARRY_BOX = { forward: 0.34, abduct: 0.44, elbow: 0.3, twist: 0.2 };
+/** One-handed carry at the right side (basket / bag hanging by its handle). */
+export const CARRY_SIDE = { abduct: 0.22, lean: 0.07 };
+
+const LOCOMOTION_POSES: ReadonlySet<HumanPoseMode> = new Set<HumanPoseMode>([
+  'walk',
+  'carry_walk',
+  'carry_box',
+  'carry_side',
+  'play_tag',
+  'firefighter_advance',
+]);
 
 let debugTimeDrivenGait = false;
 /** Test harness only: drive gait from time instead of travelled distance. */
@@ -658,6 +681,37 @@ export function animateHumanRig(
     return;
   }
 
+  // ── Seated in the SUV: upright, hands resting on the thighs ──
+  if (pose === 'sit_car') {
+    rig.gait.initialized = false;
+    const seatH = shinLength + 0.07 * hScale;
+    rig.modelRoot.position.y = rig.baseModelY - (hipsHeight - seatH);
+    setSpine(rig, -0.06, Math.sin(t * 0.3) * 0.04);
+    setHead(rig, 0.02, Math.sin(t * 0.4) * 0.15);
+    setLeg(rig, 'L', -1.45, 1.32, 0.05, 0.06);
+    setLeg(rig, 'R', -1.45, 1.28, 0.05, 0.06);
+    setArm(rig, 'L', 0.38, 0.05, 0.95, 0.4, 0.1);
+    setArm(rig, 'R', 0.38, 0.05, 0.95, 0.4, 0.1);
+    curlHand(rig, 'L', 0.3);
+    curlHand(rig, 'R', 0.3);
+    return;
+  }
+
+  // ── Leaning over a table / car boot to pick up or set down an item ──
+  if (pose === 'reach_table') {
+    rig.gait.initialized = false;
+    const r = customReach > 0 ? Math.min(1, customReach) : 0.5 + 0.5 * Math.sin(t * 2.0);
+    setSpine(rig, 0.5 * r, 0);
+    setHead(rig, 0.25 * r, 0);
+    setLeg(rig, 'L', -0.06 * r, 0.12 * r, -0.06 * r, 0.05);
+    setLeg(rig, 'R', 0.04 * r, 0.08 * r, -0.1 * r, 0.05);
+    setArm(rig, 'L', 0.15 + 0.75 * r, 0.1, 0.35, 0.3, 0.15);
+    setArm(rig, 'R', 0.15 + 0.85 * r, 0.1, 0.3, 0.3, 0.15);
+    curlHand(rig, 'L', 0.5);
+    curlHand(rig, 'R', 0.6);
+    return;
+  }
+
   // ── Locomotion: walk | carry_walk | play_tag (run) | firefighter_advance ──
   const isRun = pose === 'play_tag' || pose === 'firefighter_advance';
   const strideLen = (isRun ? 1.9 : 1.35) * hScale;
@@ -665,14 +719,22 @@ export function animateHumanRig(
 
   if (move < 0.02) {
     // Standing still (destination reached / waiting)
+    standIdle(rig, t);
     if (pose === 'carry_walk') {
-      standIdle(rig, t);
       setArm(rig, 'L', 0.5, 0.1, 1.0, 0.2, 0.25);
       setArm(rig, 'R', 0.5, 0.1, 1.0, 0.2, 0.25);
       curlHand(rig, 'L', 1.0);
       curlHand(rig, 'R', 1.0);
-    } else {
-      standIdle(rig, t);
+    } else if (pose === 'carry_box') {
+      setSpine(rig, -0.06, 0);
+      setArm(rig, 'L', CARRY_BOX.forward, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+      setArm(rig, 'R', CARRY_BOX.forward, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+      curlHand(rig, 'L', 0.9);
+      curlHand(rig, 'R', 0.9);
+    } else if (pose === 'carry_side') {
+      setSpine(rig, 0.02, 0, CARRY_SIDE.lean);
+      setArm(rig, 'R', 0.0, CARRY_SIDE.abduct, 0.06, 0);
+      curlHand(rig, 'R', 1.1);
     }
     return;
   }
@@ -703,7 +765,23 @@ export function animateHumanRig(
   setSpine(rig, lean + Math.abs(Math.cos(phase)) * 0.02, sPh * 0.1 * move);
   setHead(rig, isRun ? -0.1 : 0.03, -sPh * 0.05 * move);
 
-  if (pose === 'carry_walk') {
+  if (pose === 'carry_box') {
+    // Heavy box held in front by its side handles, body leaning back slightly
+    const bob = Math.cos(phase * 2) * 0.025;
+    setSpine(rig, -0.06 * move + Math.abs(Math.cos(phase)) * 0.015, sPh * 0.05 * move);
+    setArm(rig, 'L', CARRY_BOX.forward + bob, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+    setArm(rig, 'R', CARRY_BOX.forward + bob, CARRY_BOX.abduct, CARRY_BOX.elbow, CARRY_BOX.twist);
+    curlHand(rig, 'L', 0.9);
+    curlHand(rig, 'R', 0.9);
+  } else if (pose === 'carry_side') {
+    // Load hangs from the right hand by its handle; free arm swings, torso counter-leans
+    setSpine(rig, lean + Math.abs(Math.cos(phase)) * 0.02, sPh * 0.08 * move, CARRY_SIDE.lean);
+    setArm(rig, 'R', sPh * 0.05 * move, CARRY_SIDE.abduct, 0.06, 0);
+    const armAmp = 0.32 * move;
+    setArm(rig, 'L', -armAmp * sPh + 0.04, 0.12, 0.25 + Math.max(0, -sPh) * 0.25, 0.25);
+    curlHand(rig, 'R', 1.1);
+    curlHand(rig, 'L', 0.4);
+  } else if (pose === 'carry_walk') {
     const bob = Math.cos(phase * 2) * 0.03;
     setArm(rig, 'L', 0.5 + bob, 0.1, 1.0, 0.2, 0.25);
     setArm(rig, 'R', 0.5 + bob, 0.1, 1.0, 0.2, 0.25);
@@ -738,4 +816,47 @@ export function getBackPoint(rig: HumanRig, out: Vector3, backOffset = 0.16): Ve
   rig.backMount.getWorldPosition(out);
   const fwd = new Vector3(0, 0, 1).applyQuaternion(rig.root.quaternion);
   return out.addScaledVector(fwd, -backOffset * (rig.heightMeters / 1.75));
+}
+
+export interface PoseSpec {
+  pose: HumanPoseMode;
+  reach?: number;
+}
+
+/**
+ * Cross-fade between two poses (w = 0 -> a, w = 1 -> b). Used for sitting
+ * down / standing up, getting in and out of the car and bending to pick
+ * things up, so characters never snap between poses.
+ */
+export function animateHumanRigBlend(
+  rig: HumanRig,
+  a: PoseSpec,
+  b: PoseSpec,
+  w: number,
+  phaseSec: number
+): void {
+  if (w <= 0.001) {
+    animateHumanRig(rig, a.pose, phaseSec, a.reach ?? 0);
+    return;
+  }
+  if (w >= 0.999) {
+    animateHumanRig(rig, b.pose, phaseSec, b.reach ?? 0);
+    return;
+  }
+  const g = rig.gait;
+  const g0 = { ...g };
+  animateHumanRig(rig, a.pose, phaseSec, a.reach ?? 0);
+  const gA = { ...g };
+  const yA = rig.modelRoot.position.y;
+  const list = rig.boneList;
+  for (let i = 0; i < list.length; i++) rig.blendBuf[i].copy(list[i].bone.quaternion);
+  Object.assign(g, g0);
+  animateHumanRig(rig, b.pose, phaseSec, b.reach ?? 0);
+  // keep the locomotion side's gait bookkeeping (distance-driven stride)
+  if (LOCOMOTION_POSES.has(a.pose) && !LOCOMOTION_POSES.has(b.pose)) Object.assign(g, gA);
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i].bone.quaternion;
+    q.copy(rig.blendBuf[i].slerp(q, w));
+  }
+  rig.modelRoot.position.y = yA + (rig.modelRoot.position.y - yA) * w;
 }

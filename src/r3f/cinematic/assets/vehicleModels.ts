@@ -124,6 +124,11 @@ export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
 
   const model = cloneIsolatedGLTF(suvGltf, true);
   chassisTiltGroup.add(model);
+  // Placeholder passenger heads baked into the model: the real family now
+  // rides in the seats, so hide them.
+  model.traverse((o) => {
+    if (o.name.startsWith('Head_')) o.visible = false;
+  });
 
   const wheelRollGroups: Object3D[] = [];
   for (const wName of ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR']) {
