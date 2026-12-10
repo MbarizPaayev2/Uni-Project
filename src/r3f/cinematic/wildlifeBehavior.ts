@@ -285,7 +285,7 @@ function pushOutCircle(
 /**
  * Enforces hard obstacle & fire exclusion for all visible ground wildlife:
  *   - Elliptical woodland pond (15.5, 102.0, rx=7.1, rz=5.6)
- *   - Campfire (5.8, 96.2, r >= 3.2m)
+ *   - Campfire (7.6, 95.6, r >= 3.2m)
  *   - Fallen log (10.8, 95.8) & stump (8.3, 94.6)
  *   - Picnic core (4.0, 96.5) & (3.5, 97.5) during t=24..76s (r >= 10.5m)
  *   - Dry grass ignition (8.4, 89.2) for t >= 98s & northern wildfire zone for t=102..176s

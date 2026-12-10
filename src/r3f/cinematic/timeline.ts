@@ -114,9 +114,9 @@ export const POND_CENTER_POS: [number, number, number] = [
 ];
 
 export const CAMPFIRE_POS: [number, number, number] = [
-  5.8,
-  sampleTerrainHeight(5.8, 96.2),
-  96.2,
+  7.6,
+  sampleTerrainHeight(7.6, 95.6),
+  95.6,
 ];
 
 export const EMBER_LANDING_POS: [number, number, number] = [
@@ -272,10 +272,10 @@ export const CINEMATIC_CAMERA_KEYFRAMES: CameraKeyframe[] = [
   { time: 80.5, pos: posRel(-1.0, 4.4, 121.0), target: posRel(-9.2, 1.35, 112.5) },
   { time: 82.5, pos: posRel(-3.5, 4.4, 116.5), target: posRel(-14.5, 1.35, 120.0) },
   { time: 85.5, pos: posRel(-5.5, 4.8, 122.0), target: posRel(-22.5, 1.3, 144.0) },
-  { time: 92.0, pos: posRel(7.6, 2.5, 101.5), target: posRel(5.8, 0.75, 96.2) },
+  { time: 92.0, pos: posRel(9.4, 2.5, 100.9), target: posRel(7.6, 0.75, 95.6) },
 
   // ACT 4 (92–114s): Push onto glowing BBQ/embers -> wind ember arcs to dry grass -> smoke -> flames
-  { time: 96.0, pos: posRel(7.4, 1.55, 98.6), target: posRel(5.8, 0.78, 96.2) },
+  { time: 96.0, pos: posRel(9.2, 1.55, 98.0), target: posRel(7.6, 0.78, 95.6) },
   { time: 100.0, pos: posRel(12.2, 2.3, 96.2), target: posRel(8.4, 0.65, 89.2) },
   { time: 107.0, pos: posRel(12.6, 2.1, 95.4), target: posRel(8.4, 0.65, 89.2) },
   { time: 114.0, pos: posRel(15.2, 4.2, 95.5), target: posRel(10.5, 1.8, 84.0) },
