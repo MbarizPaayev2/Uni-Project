@@ -120,7 +120,7 @@ export function SceneCanvas({
             stencil: false,
             depth: true,
             toneMapping: ACESFilmicToneMapping,
-            toneMappingExposure: 1.24,
+            toneMappingExposure: 1.14,
           }}
           dpr={dpr}
           onCreated={({ gl }) => {

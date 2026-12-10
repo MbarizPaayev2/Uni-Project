@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import Link from 'next/link';
 import type { SectionId } from '@/types';
 import { Button } from '@/components/ui/Button';
 import { ArrowRightIcon } from '@/components/ui/Icons';
@@ -187,6 +188,14 @@ export const LandingSection: React.FC<LandingSectionProps> = ({
             >
               3D Hekayəni Təkrarla
             </Button>
+            <Link
+              href="/teqdimat"
+              data-testid="landing-presentation-link"
+              className="inline-flex items-center gap-2 rounded-hud border border-fire-600/70 bg-fire-600/15 px-6 py-3 text-base font-semibold text-fire-400 transition-colors hover:bg-fire-600/25 hover:text-fire-500"
+            >
+              Təqdimata Bax
+              <ArrowRightIcon className="w-4 h-4" />
+            </Link>
           </div>
         </div>
 

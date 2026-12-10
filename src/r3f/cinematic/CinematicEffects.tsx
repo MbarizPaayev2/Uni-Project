@@ -19,6 +19,7 @@ import {
   SRGBColorSpace,
   Vector3,
 } from 'three';
+import { cinematicGroundBurn } from './cinematicGroundBurn';
 import { compileObjectAsync } from '@/r3f/environment/asyncShaderCompile';
 import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
 import { scenePointLights } from '@/r3f/environment/ScenePointLightRig';
@@ -138,6 +139,8 @@ import {
 const WILDFIRE_CENTER_X = 14.5;
 const WILDFIRE_CENTER_Z = 74.0;
 
+const GRASS_FIRE_FLAMES = 72;
+
 interface FireClusterNode {
   x: number;
   z: number;
@@ -147,22 +150,39 @@ interface FireClusterNode {
 }
 
 const FIRE_CLUSTER_NODES: FireClusterNode[] = (() => {
+  // A wildfire advances as a wide, ragged front perpendicular to its run
+  // (here uphill from the ember landing into the pine grove), not as a
+  // single-file line of flames. Nodes form rows across the front; each row
+  // ignites in turn, flares, then dies back to embers behind the new front.
   const nodes: FireClusterNode[] = [];
-  // Ignition trail from EMBER_LANDING_POS (8.8, 89) northward uphill into pine grove (14..24, 62..88)
-  for (let i = 0; i < 48; i++) {
-    const t = i / 47;
-    const seedA = Math.sin(i * 19.37) * 0.5 + 0.5;
-    const seedB = Math.cos(i * 31.17) * 0.5 + 0.5;
-    const spread = 1.5 + t * 14.5;
-    const cx = EMBER_LANDING_POS[0] + t * 8.2 + (seedA - 0.5) * spread * 1.45;
-    const cz = EMBER_LANDING_POS[2] - t * 26.0 + (seedB - 0.5) * spread;
-    nodes.push({
-      x: cx,
-      z: cz,
-      baseScale: 1.5 + t * 3.8 + seedA * 1.9,
-      ignitionDelay: Math.min(0.95, t * 0.85 + seedB * 0.12),
-      phase: i * 1.37,
-    });
+  const rows = 8;
+  const cols = 8;
+  const dx = 8.2;
+  const dz = -26.0;
+  const len = Math.hypot(dx, dz);
+  const fx = dx / len;
+  const fz = dz / len;
+  const px = -fz;
+  const pz = fx;
+  for (let r = 0; r < rows; r++) {
+    const t = r / (rows - 1);
+    const width = 3.0 + t * 20.0;
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const seedA = Math.sin(i * 19.37) * 0.5 + 0.5;
+      const seedB = Math.cos(i * 31.17) * 0.5 + 0.5;
+      const u = (c + 0.5) / cols * 2 - 1 + (seedA - 0.5) * 0.22;
+      // flanks lag behind the head of the fire
+      const along = t * len - u * u * width * 0.28 + (seedB - 0.5) * 2.2;
+      const across = u * width * 0.5;
+      nodes.push({
+        x: EMBER_LANDING_POS[0] + fx * along + px * across,
+        z: EMBER_LANDING_POS[2] + fz * along + pz * across,
+        baseScale: 1.4 + t * 3.4 + seedA * 1.5,
+        ignitionDelay: Math.min(0.92, t * 0.82 + u * u * 0.06 + seedB * 0.05),
+        phase: i * 1.37,
+      });
+    }
   }
   return nodes;
 })();
@@ -338,9 +358,11 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     () =>
       new MeshBasicMaterial({
         map: textures.waterStreakTexture,
-        color: '#e0f2fe',
+        // Unlit, so a bright white read as a solid glowing pillar in the
+        // smoky dusk; real dumped water is a grey-blue, see-through sheet.
+        color: '#b4c4cf',
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.3,
         depthWrite: false,
       }),
     [textures]
@@ -350,9 +372,10 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     () =>
       new MeshBasicMaterial({
         map: textures.hoseJetTexture,
-        color: '#f0f9ff',
+        // unlit: keep the jet a translucent grey-blue instead of a glowing white rope
+        color: '#bccbd6',
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.5,
         depthWrite: false,
       }),
     [textures]
@@ -374,6 +397,15 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   const dummyPos = useMemo(() => new Vector3(), []);
   const dummyQuat = useMemo(() => new Quaternion(), []);
   const rollQuat = useMemo(() => new Quaternion(), []);
+
+  // Film over / replay: grass must not stay burned
+  useEffect(
+    () => () => {
+      cinematicGroundBurn.wildfireChar = 0;
+      cinematicGroundBurn.grassFireRadius = 0;
+    },
+    []
+  );
   const rotQuatScratch = useMemo(() => new Quaternion(), []);
   const rollAxis = useMemo(() => new Vector3(0, 0, 1), []);
   const dummyScale = useMemo(() => new Vector3(), []);
@@ -423,6 +455,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
 
     // 1. Update animated terrain scorch decal
     scorchMat.uniforms.uCharAmount.value = story.wildfireChar;
+    cinematicGroundBurn.wildfireChar = story.wildfireChar;
     scorchMat.uniforms.uHotEmbers.value = story.wildfireScale;
     scorchMat.uniforms.uTime.value = waveT;
 
@@ -497,30 +530,55 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     const gf = grassIgnitionFlamesRef.current;
     if (gf) {
       let gCount = 0;
-      if (story.emberLanded && story.grassFireIntensity > 0.015) {
-        const spreadRad = 0.35 + story.grassFireIntensity * 1.75;
-        for (let i = 0; i < 18; i++) {
-          const ang = i * 2.3999;
-          const localDist = Math.sqrt(i / 18) * spreadRad;
-          if (i > 3 && story.grassFireIntensity < (i / 18) * 0.45) continue;
-          const gx = EMBER_LANDING_POS[0] + Math.cos(ang) * localDist;
-          const gz = EMBER_LANDING_POS[2] + Math.sin(ang) * localDist;
+      let burnedRadius = 0;
+      if (story.emberLanded && t > 111) {
+        // keep the burned ring as the fire front moves on
+        burnedRadius = Math.min(13, 2.55 + (t - 111) * 0.55);
+      }
+      // the ring keeps running outward and goes out once the forest front takes over
+      const ringFade = 1 - Math.min(1, Math.max(0, (t - 118) / 9));
+      if (story.emberLanded && story.grassFireIntensity > 0.015 && ringFade > 0.02) {
+        // A grass fire spreads as a ragged ring: a thin burning perimeter that
+        // runs faster downwind, with black stubble left inside. Flames sit on
+        // that perimeter in uneven clumps (taller tongues, low licks, gaps)
+        // instead of identical sprites laid out in a spiral.
+        const inten = story.grassFireIntensity * ringFade;
+        const ringR = 0.3 + story.grassFireIntensity * 2.6 + Math.max(0, t - 111) * 0.55;
+        burnedRadius = Math.max(burnedRadius, ringR - 0.35);
+        const windX = 0.62;
+        const windZ = -0.78;
+        for (let i = 0; i < GRASS_FIRE_FLAMES; i++) {
+          const seedA = Math.sin(i * 12.9898) * 43758.5453;
+          const ra = seedA - Math.floor(seedA);
+          const seedB = Math.sin(i * 78.233) * 43758.5453;
+          const rb = seedB - Math.floor(seedB);
+          const ang = (i / GRASS_FIRE_FLAMES) * Math.PI * 2 + (ra - 0.5) * 0.35;
+          const dirX = Math.cos(ang);
+          const dirZ = Math.sin(ang);
+          // downwind side of the ring runs ahead and burns harder
+          const downwind = Math.max(0, dirX * windX + dirZ * windZ);
+          const rr = ringR * (0.86 + rb * 0.22 + downwind * 0.35);
+          // clumpy flame front: slow noise along the perimeter + flicker
+          const clump =
+            0.5 + 0.5 * Math.sin(ang * 3.0 + waveT * 0.9 + 1.3) * Math.sin(ang * 5.0 - waveT * 0.6);
+          const flicker = 0.72 + 0.28 * Math.sin(waveT * (9.5 + ra * 6) + i * 2.17);
+          let fh = (0.22 + clump * 0.75 + downwind * 0.45) * (0.35 + inten * 0.95) * flicker * (0.6 + rb * 0.7);
+          if (clump < 0.18 && rb < 0.5) continue; // gaps where the front has gone out
+          // the young fire is a small knot of flame, not a ring
+          if (ringR < 0.7) fh *= 0.7;
+          if (fh < 0.08) continue;
+          const gx = EMBER_LANDING_POS[0] + dirX * rr;
+          const gz = EMBER_LANDING_POS[2] + dirZ * rr;
           const gy = sampleTerrainHeight(gx, gz);
-          const fh =
-            (0.48 + (i % 4) * 0.19) *
-            (0.32 + story.grassFireIntensity * 1.15) *
-            (0.84 + 0.16 * Math.sin(waveT * 10.5 + i * 1.7));
-          const wobble = Math.sin(waveT * 7.5 + i * 2.1) * 0.06 * story.windIntensity;
-          dummyPos.set(
-            gx + wobble + story.windIntensity * fh * 0.14,
-            gy + fh * 0.42 + 0.06,
-            gz - story.windIntensity * fh * 0.16
-          );
-          dummyScale.set(fh * 0.68, fh * 1.08, 1);
-          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          const lean = story.windIntensity * fh * 0.18;
+          dummyPos.set(gx + lean * windX, gy + fh * 0.4 + 0.02, gz + lean * windZ);
+          rollQuat.setFromAxisAngle(rollAxis, (ra - 0.5) * 0.5);
+          dummyScale.set(fh * (0.45 + ra * 0.45), fh * (1.0 + rb * 0.35), 1);
+          dummyMat.compose(dummyPos, dummyQuat.clone().multiply(rollQuat), dummyScale);
           gf.setMatrixAt(gCount++, dummyMat);
         }
       }
+      cinematicGroundBurn.grassFireRadius = burnedRadius;
       gf.count = gCount;
       gf.visible = gCount > 0;
       if (gCount > 0) gf.instanceMatrix.needsUpdate = true;
@@ -536,9 +594,13 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         for (let i = 0; i < FIRE_CLUSTER_NODES.length; i++) {
           const node = FIRE_CLUSTER_NODES[i];
           if (progressThreshold < node.ignitionDelay) continue;
-          const age = Math.min(1, (progressThreshold - node.ignitionDelay) * 3.5);
+          const since = progressThreshold - node.ignitionDelay;
+          // flare up fast, burn while the front passes, then die back to a low smoulder
+          const rise = Math.min(1, since * 6.0);
+          const burnout = 1 - Math.min(0.82, Math.max(0, (since - 0.16) * 3.2));
+          const flicker = 0.82 + 0.18 * Math.sin(waveT * 8.3 + node.phase * 2.1);
           const heightScale =
-            node.baseScale * 0.62 * age * (0.25 + story.wildfireScale * 0.85);
+            node.baseScale * 0.62 * rise * burnout * flicker * (0.25 + story.wildfireScale * 0.85);
           if (heightScale < 0.14) continue;
 
           const wy = sampleTerrainHeight(node.x, node.z);
@@ -686,7 +748,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           const ang = (i * 2.3999) % (Math.PI * 2);
           const radial = Math.sqrt((i % 13) / 12);
           const windDrift = age * story.windIntensity * 2.6;
-          const spread = (0.45 + age * 2.75) * radial;
+          // the dumped slug stays compact at first, then breaks into spray
+          const spread = (0.35 + age * age * 2.2 + age * 1.6) * radial;
           const wx = valveX + Math.cos(ang) * spread + windDrift * 0.45;
           const wz = valveZ + Math.sin(ang) * spread - windDrift * 0.55;
           // Free-fall under gravity + initial dump acceleration (~16.5 m/s^2)
@@ -695,8 +758,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           if (wy <= groundY + 0.35) continue;
 
           const fallProgress = Math.min(1, age / 1.85);
-          const width = 1.45 + fallProgress * 3.1;
-          const stretch = 4.6 + fallProgress * 7.2;
+          const width = 0.7 + fallProgress * 2.3;
+          const stretch = 3.4 + fallProgress * 4.6;
           dummyPos.set(wx, wy, wz);
           dummyScale.set(width, stretch, 1);
           dummyMat.compose(dummyPos, dummyQuat, dummyScale);
@@ -805,7 +868,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       {/* Immediate dry-grass touchdown flames */}
       <instancedMesh
         ref={grassIgnitionFlamesRef}
-        args={[unitPlaneGeo, flameMat, 18]}
+        args={[unitPlaneGeo, flameMat, GRASS_FIRE_FLAMES]}
         frustumCulled={false}
       />
 

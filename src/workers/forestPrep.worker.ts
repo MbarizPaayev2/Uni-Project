@@ -107,9 +107,9 @@ function computeTerrainBuffers(segments: number): TerrainWorkerBuffers {
   const half = TERRAIN_SKIRT_SIZE * 0.5;
   const step = TERRAIN_SKIRT_SIZE / segments;
 
-  const canopyDuff = new Color('#413c26');
-  const clearingGrass = new Color('#717e43');
-  const valleyMoss = new Color('#3b5530');
+  const canopyDuff = new Color('#352f1e');
+  const clearingGrass = new Color('#56622f');
+  const valleyMoss = new Color('#304628');
   const slopeScree = new Color('#7d7768');
   const outerFade = new Color('#3d4e38');
   const temp = new Color();
