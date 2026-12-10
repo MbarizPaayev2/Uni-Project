@@ -180,7 +180,8 @@ export const ForestAtmosphere: React.FC = () => {
     const existing = pmremTargetCache.get(gl);
     if (existing) {
       scene.environment = existing.texture;
-      scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+      scene.environmentIntensity =
+        useSimulationStore.getState().qualityPreset === 'low' ? 0.36 : 0.56;
       useForestInitStore.getState().markSubsystemReady('envReady');
       return;
     }
@@ -197,7 +198,8 @@ export const ForestAtmosphere: React.FC = () => {
         const already0 = pmremTargetCache.get(gl);
         if (already0) {
           scene.environment = already0.texture;
-          scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+          scene.environmentIntensity =
+            useSimulationStore.getState().qualityPreset === 'low' ? 0.36 : 0.56;
           useForestInitStore.getState().markSubsystemReady('envReady');
           return;
         }
@@ -219,7 +221,8 @@ export const ForestAtmosphere: React.FC = () => {
           const already = pmremTargetCache.get(gl);
           if (already) {
             scene.environment = already.texture;
-            scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+            scene.environmentIntensity =
+              useSimulationStore.getState().qualityPreset === 'low' ? 0.36 : 0.56;
             pmrem?.dispose();
             pmrem = null;
             useForestInitStore.getState().markSubsystemReady('envReady');
@@ -231,7 +234,8 @@ export const ForestAtmosphere: React.FC = () => {
           pmremTargetCache.set(gl, rt);
 
           scene.environment = rt.texture;
-          scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+          scene.environmentIntensity =
+            useSimulationStore.getState().qualityPreset === 'low' ? 0.36 : 0.56;
 
           skyDataTex.dispose();
           pmrem?.dispose();
@@ -249,7 +253,13 @@ export const ForestAtmosphere: React.FC = () => {
       pmrem?.dispose();
       pmrem = null;
     };
-  }, [gl, scene, qualityPreset]);
+  }, [gl, scene]);
+
+  useEffect(() => {
+    if (scene.environment) {
+      scene.environmentIntensity = qualityPreset === 'low' ? 0.36 : 0.56;
+    }
+  }, [scene, qualityPreset]);
 
   useEffect(() => {
     let cancelled = false;
@@ -284,9 +294,30 @@ export const ForestAtmosphere: React.FC = () => {
   const castShadows = qualityPreset !== 'low';
 
   useEffect(() => {
+    const light = sunLightRef.current;
+    if (light) {
+      light.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+      if (light.shadow.map) {
+        light.shadow.map.dispose();
+        light.shadow.map = null;
+      }
+      light.shadow.camera.updateProjectionMatrix();
+      light.shadow.needsUpdate = true;
+    }
     gl.shadowMap.enabled = castShadows;
     gl.shadowMap.needsUpdate = true;
-  }, [gl, castShadows]);
+    lastShadowFocusRef.current.set(99999, 0, 99999);
+  }, [gl, castShadows, shadowMapSize]);
+
+  useEffect(() => {
+    const light = sunLightRef.current;
+    return () => {
+      if (light?.shadow.map) {
+        light.shadow.map.dispose();
+        light.shadow.map = null;
+      }
+    };
+  }, []);
 
   // Attach shadow light target to scene & update smoothly with quantized texel snapping
   useEffect(() => {

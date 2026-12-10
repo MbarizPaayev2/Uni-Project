@@ -215,6 +215,7 @@ export const SmokeSystem: React.FC = () => {
   const nextSlotRef = useRef(0);
   const spawnAccumRef = useRef(0);
   const lastEpochRef = useRef(-1);
+  const lastResetCountRef = useRef(-1);
   const simTimeRef = useRef(0);
   const spawnPrngState = useRef(987654321);
 
@@ -244,14 +245,20 @@ export const SmokeSystem: React.FC = () => {
     const speedScale = Math.min(2.0, Math.max(0.6, 500 / store.tickRate));
     const dt = Math.min(0.06, delta) * (store.isPaused ? 0 : speedScale);
 
-    if (store.runEpoch !== lastEpochRef.current) {
+    if (
+      store.runEpoch !== lastEpochRef.current ||
+      fireRuntimeState.resetCount !== lastResetCountRef.current
+    ) {
       lastEpochRef.current = store.runEpoch;
+      lastResetCountRef.current = fireRuntimeState.resetCount;
       const pool = poolRef.current;
       for (let i = 0; i < pool.length; i++) pool[i].active = false;
       spawnAccumRef.current = 0;
       mesh.count = 0;
       mesh.visible = false;
-      return;
+      if (fireRuntimeState.burningCells.length === 0) {
+        return;
+      }
     }
 
     if (!store.isPaused) {

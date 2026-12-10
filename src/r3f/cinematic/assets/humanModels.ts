@@ -493,7 +493,9 @@ export function animateHumanRig(
   rig: HumanRig,
   pose: HumanPoseMode,
   phaseSec: number,
-  customReach = 0
+  customReach = 0,
+  gaitBlend = 1,
+  rawPhaseRad = false
 ): void {
   resetAllBones(rig);
   const b = rig.bones;
@@ -630,44 +632,87 @@ export function animateHumanRig(
 
   // Bipedal Stride: walk | carry_walk | play_tag | firefighter_advance
   const isRun = pose === 'play_tag' || pose === 'firefighter_advance';
-  const freq = isRun ? 8.2 : 5.4;
-  const amp = isRun ? 0.62 : 0.44;
-  const s = Math.sin(phaseSec * freq);
-  const c = Math.cos(phaseSec * freq);
+  const g = Math.max(0, Math.min(1, gaitBlend));
+  const fallbackFreq = isRun ? 5.6 : 3.8;
+  const angle = rawPhaseRad ? phaseSec : phaseSec * fallbackFreq;
+  const amp =
+    pose === 'firefighter_advance'
+      ? 0.48
+      : pose === 'play_tag'
+      ? 0.45
+      : pose === 'carry_walk'
+      ? 0.32
+      : 0.36;
+  const s = Math.sin(angle) * g;
+  const c = Math.cos(angle) * g;
   const sOpp = -s;
+  const cOpp = -c;
 
-  // Vertical gait bob grounded cleanly
+  // Vertical gait bob grounded cleanly & scaled by active locomotion blend
   rig.modelRoot.position.y =
     rig.baseModelY +
-    (Math.abs(c) * (isRun ? 0.04 : 0.022) - (isRun ? 0.03 : 0.01)) * hScale;
-  applyBoneWorldDelta(b.Abdomen, isRun ? 0.14 : 0.05, s * 0.04, 0);
-  applyBoneWorldDelta(b.Chest, isRun ? 0.12 : 0.04, s * 0.08, 0);
-  applyBoneWorldDelta(b.Neck, isRun ? -0.08 : 0.02, Math.sin(phaseSec * 0.9) * 0.08, 0);
+    (Math.abs(c) * (isRun ? 0.032 : 0.018) - (isRun ? 0.022 : 0.008)) * g * hScale;
+  applyBoneWorldDelta(
+    b.Abdomen,
+    (isRun ? 0.12 : 0.04) * g + 0.02 * (1 - g),
+    s * 0.038,
+    0
+  );
+  applyBoneWorldDelta(
+    b.Chest,
+    (isRun ? 0.1 : 0.035) * g + 0.02 * (1 - g),
+    -s * 0.055,
+    0
+  );
+  applyBoneWorldDelta(
+    b.Neck,
+    (isRun ? -0.06 : 0.02) * g,
+    Math.sin(angle * 0.25) * 0.06 * g,
+    0
+  );
 
-  // Opposite thigh / knee / ankle kinematics
+  // Opposite thigh / swing-phase knee flexion / ankle heel-strike & toe-off
   applyBoneWorldDelta(b.UpperLegL, s * amp, 0, 0.03);
   applyBoneWorldDelta(b.UpperLegR, sOpp * amp, 0, -0.03);
-  applyBoneWorldDelta(b.LowerLegL, Math.max(0.06, -s * amp * 1.15 + (isRun ? 0.35 : 0.18)), 0, 0);
-  applyBoneWorldDelta(b.LowerLegR, Math.max(0.06, -sOpp * amp * 1.15 + (isRun ? 0.35 : 0.18)), 0, 0);
-  applyBoneWorldDelta(b.FootL, s * 0.18, 0, 0);
-  applyBoneWorldDelta(b.FootR, sOpp * 0.18, 0, 0);
+  applyBoneWorldDelta(
+    b.LowerLegL,
+    Math.max(
+      0.05,
+      (Math.max(0, -s) * amp * 1.18 + Math.max(0, c) * (isRun ? 0.24 : 0.14)) * g +
+        (isRun ? 0.16 : 0.06) * g
+    ),
+    0,
+    0
+  );
+  applyBoneWorldDelta(
+    b.LowerLegR,
+    Math.max(
+      0.05,
+      (Math.max(0, -sOpp) * amp * 1.18 + Math.max(0, cOpp) * (isRun ? 0.24 : 0.14)) * g +
+        (isRun ? 0.16 : 0.06) * g
+    ),
+    0,
+    0
+  );
+  applyBoneWorldDelta(b.FootL, s * 0.13 + c * 0.05, 0, 0);
+  applyBoneWorldDelta(b.FootR, sOpp * 0.13 + cOpp * 0.05, 0, 0);
 
   if (pose === 'carry_walk') {
-    // Left arm swings naturally while right arm hangs straight down-side so carried gear clears forearm/thigh
-    applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.55, -0.04, -ARM_DROP + 0.02);
-    applyBoneWorldDelta(b.LowerArmL, -0.28, 0, 0);
+    // Left arm swings naturally while right arm holds carried cooler/basket clear of thigh
+    applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.58, -0.04, -ARM_DROP + 0.02);
+    applyBoneWorldDelta(b.LowerArmL, -0.24 - 0.06 * g, 0, 0);
     applyBoneWorldDelta(b.UpperArmR, -0.05 + s * 0.04, 0.04, ARM_DROP - 0.06);
     applyBoneWorldDelta(b.LowerArmR, -0.08, 0, 0);
   } else if (pose === 'firefighter_advance') {
-    // Carrying charged attack nozzle in right arm while running
-    applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.75, -0.06, -ARM_DROP);
-    applyBoneWorldDelta(b.LowerArmL, -0.92, 0, 0);
-    applyBoneWorldDelta(b.UpperArmR, -0.78 + s * 0.12, 0.14, ARM_DROP);
+    // Carrying charged attack nozzle in right arm while jogging purposefully
+    applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.72, -0.06, -ARM_DROP);
+    applyBoneWorldDelta(b.LowerArmL, -0.78 * g - 0.25 * (1 - g), 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.78 + s * 0.1, 0.14, ARM_DROP);
     applyBoneWorldDelta(b.LowerArmR, -0.78, 0, 0);
   } else {
     applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.78, -0.04, -ARM_DROP + 0.02);
     applyBoneWorldDelta(b.UpperArmR, s * amp * 0.78, 0.04, ARM_DROP - 0.02);
-    applyBoneWorldDelta(b.LowerArmL, isRun ? -0.98 : -0.34, 0, 0);
-    applyBoneWorldDelta(b.LowerArmR, isRun ? -0.98 : -0.34, 0, 0);
+    applyBoneWorldDelta(b.LowerArmL, isRun ? -0.78 * g - 0.22 : -0.24 - 0.12 * g, 0, 0);
+    applyBoneWorldDelta(b.LowerArmR, isRun ? -0.78 * g - 0.22 : -0.24 - 0.12 * g, 0, 0);
   }
 }

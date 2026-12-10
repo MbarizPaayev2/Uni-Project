@@ -268,6 +268,25 @@ export const ForestUnderstory: React.FC = () => {
   return <ForestUnderstoryInner />;
 };
 
+function syncUnderstoryBuffers(
+  mesh: InstancedMesh | null,
+  matrices: Float32Array,
+  colors: Float32Array,
+  count: number
+) {
+  if (!mesh || count <= 0) return;
+  if (!mesh.instanceColor || mesh.instanceColor.count !== count) {
+    mesh.instanceColor = new InstancedBufferAttribute(
+      new Float32Array(count * 3).fill(1),
+      3
+    );
+  }
+  (mesh.instanceMatrix.array as Float32Array).set(matrices);
+  (mesh.instanceColor.array as Float32Array).set(colors);
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.instanceColor.needsUpdate = true;
+}
+
 const ForestUnderstoryInner: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
   const { gl, camera, scene } = useThree();
@@ -309,47 +328,52 @@ const ForestUnderstoryInner: React.FC = () => {
   }, [fernGeom, stoneGeom, fernMat, stoneMat]);
 
   useEffect(() => {
-    const fMesh = fernRef.current;
-    if (fMesh && layout.fernCount > 0) {
-      if (!fMesh.instanceColor) {
-        fMesh.instanceColor = new InstancedBufferAttribute(
-          new Float32Array(layout.fernCount * 3).fill(1),
-          3
-        );
-      }
-      (fMesh.instanceMatrix.array as Float32Array).set(layout.fernMatrices);
-      (fMesh.instanceColor.array as Float32Array).set(layout.fernTints);
-      fMesh.instanceMatrix.needsUpdate = true;
-      fMesh.instanceColor.needsUpdate = true;
-    }
-
-    const sMesh = stoneRef.current;
-    if (sMesh && layout.stoneCount > 0) {
-      if (!sMesh.instanceColor) {
-        sMesh.instanceColor = new InstancedBufferAttribute(
-          new Float32Array(layout.stoneCount * 3).fill(1),
-          3
-        );
-      }
-      (sMesh.instanceMatrix.array as Float32Array).set(layout.stoneMatrices);
-      (sMesh.instanceColor.array as Float32Array).set(layout.stoneTints);
-      sMesh.instanceMatrix.needsUpdate = true;
-      sMesh.instanceColor.needsUpdate = true;
-    }
+    syncUnderstoryBuffers(
+      fernRef.current,
+      layout.fernMatrices,
+      layout.fernTints,
+      layout.fernCount
+    );
+    syncUnderstoryBuffers(
+      stoneRef.current,
+      layout.stoneMatrices,
+      layout.stoneTints,
+      layout.stoneCount
+    );
   }, [layout]);
 
   useEffect(() => {
     const frac = PRESET_FRACTIONS[qualityPreset];
-    if (fernRef.current) {
-      fernRef.current.count = Math.floor(layout.fernCount * frac);
+    const fMesh = fernRef.current;
+    if (fMesh) {
+      if (!fMesh.instanceColor && layout.fernCount > 0) {
+        syncUnderstoryBuffers(
+          fMesh,
+          layout.fernMatrices,
+          layout.fernTints,
+          layout.fernCount
+        );
+      }
+      fMesh.count = Math.floor(layout.fernCount * frac);
     }
-    if (stoneRef.current) {
-      stoneRef.current.count = Math.floor(layout.stoneCount * frac);
+    const sMesh = stoneRef.current;
+    if (sMesh) {
+      if (!sMesh.instanceColor && layout.stoneCount > 0) {
+        syncUnderstoryBuffers(
+          sMesh,
+          layout.stoneMatrices,
+          layout.stoneTints,
+          layout.stoneCount
+        );
+      }
+      sMesh.count = Math.floor(layout.stoneCount * frac);
     }
   }, [qualityPreset, layout]);
 
   const lastFernEpochRef = useRef(-1);
+  const lastFernResetCountRef = useRef(-1);
   const lastFernTexVersionRef = useRef(-1);
+  const lastFernActiveCountRef = useRef(-1);
   const scorchFernColor = useMemo(() => new Color('#6d4c1c'), []);
   const burnedFernColor = useMemo(() => new Color('#14110f'), []);
   const workFernColor = useMemo(() => new Color(), []);
@@ -361,18 +385,26 @@ const ForestUnderstoryInner: React.FC = () => {
     const colArr = fMesh.instanceColor.array as Float32Array;
 
     const store = useSimulationStore.getState();
-    if (store.runEpoch !== lastFernEpochRef.current) {
-      lastFernEpochRef.current = store.runEpoch;
-      colArr.set(layout.fernTints);
-      fMesh.instanceColor.needsUpdate = true;
-      lastFernTexVersionRef.current = fireRuntimeState.terrainTextureVersion;
-      return;
-    }
+    const resetTriggered =
+      store.runEpoch !== lastFernEpochRef.current ||
+      fireRuntimeState.resetCount !== lastFernResetCountRef.current;
+    const versionChanged =
+      lastFernTexVersionRef.current !== fireRuntimeState.terrainTextureVersion;
+    const countChanged = lastFernActiveCountRef.current !== fMesh.count;
 
-    if (lastFernTexVersionRef.current === fireRuntimeState.terrainTextureVersion) return;
+    if (!resetTriggered && !versionChanged && !countChanged) return;
+
+    lastFernEpochRef.current = store.runEpoch;
+    lastFernResetCountRef.current = fireRuntimeState.resetCount;
     lastFernTexVersionRef.current = fireRuntimeState.terrainTextureVersion;
+    lastFernActiveCountRef.current = fMesh.count;
 
     let anyUpdated = false;
+    if (resetTriggered) {
+      colArr.set(layout.fernTints);
+      anyUpdated = true;
+    }
+
     const activeCount = fMesh.count;
     for (let i = 0; i < activeCount; i++) {
       const stage = fireRuntimeState.cellStage[layout.fernCellIndices[i]];
@@ -382,8 +414,9 @@ const ForestUnderstoryInner: React.FC = () => {
 
       if (stage === 0) {
         if (
-          Math.abs(colArr[i * 3] - baseR) > 0.01 ||
-          Math.abs(colArr[i * 3 + 1] - baseG) > 0.01
+          !resetTriggered &&
+          (Math.abs(colArr[i * 3] - baseR) > 0.01 ||
+            Math.abs(colArr[i * 3 + 1] - baseG) > 0.01)
         ) {
           colArr[i * 3] = baseR;
           colArr[i * 3 + 1] = baseG;
@@ -430,13 +463,15 @@ const ForestUnderstoryInner: React.FC = () => {
     <group ref={groupRef} visible={false} name="forest-understory">
       <instancedMesh
         ref={fernRef}
-        args={[fernGeom, fernMat, Math.max(1, layout.fernCount)]}
+        args={[fernGeom, undefined, Math.max(1, layout.fernCount)]}
+        material={fernMat}
         receiveShadow={qualityPreset !== 'low'}
         frustumCulled={false}
       />
       <instancedMesh
         ref={stoneRef}
-        args={[stoneGeom, stoneMat, Math.max(1, layout.stoneCount)]}
+        args={[stoneGeom, undefined, Math.max(1, layout.stoneCount)]}
+        material={stoneMat}
         receiveShadow={qualityPreset !== 'low'}
         frustumCulled={false}
       />

@@ -310,10 +310,26 @@ export interface WorkerResetMessage {
   initialFirebreaks?: Array<{ col: number; row: number }>;
 }
 
+export interface WorkerSyncCinematicPayload {
+  tSec: number;
+  timeSec?: number;
+  seed?: number;
+  params?: SimulationParams;
+  origin?: { col: number; row: number };
+}
+
+export interface WorkerSyncCinematicMessage {
+  type: 'SYNC_CINEMATIC';
+  requestId: number;
+  epoch: number;
+  payload: WorkerSyncCinematicPayload;
+}
+
 export interface WorkerTickResult {
   type: 'TICK_RESULT';
   requestId: number;
   epoch: number;
+  isSyncSnapshot?: boolean;
   changed: CellDiff[];
   compactChanges: CompactCellDiff[];
   overlayChanges?: CompactOverlayDiff[];
@@ -339,5 +355,6 @@ export type WorkerInMessage =
   | WorkerWaterSuppressMessage
   | WorkerPlaceFirebreakMessage
   | WorkerTickMessage
-  | WorkerResetMessage;
+  | WorkerResetMessage
+  | WorkerSyncCinematicMessage;
 export type WorkerOutMessage = WorkerTickResult | WorkerErrorResult;

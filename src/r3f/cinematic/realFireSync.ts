@@ -66,17 +66,37 @@ export function resetCinematicFireSync(): void {
  */
 export function scrubRealSimulationToTime(tSec: number): void {
   const sim = useSimulationStore.getState();
-  if (sim.isRunning && !sim.isPaused) {
-    sim.pauseSimulation();
-  }
-
-  fireRuntimeState.reset();
 
   if (tSec < 105.5) {
+    fireRuntimeState.reset();
+    if (
+      sim.isRunning ||
+      sim.hasStarted ||
+      sim.isPaused ||
+      sim.metrics.activeBurningCount > 0 ||
+      sim.metrics.burnedCount > 0 ||
+      sim.metrics.isCompleted
+    ) {
+      sim.resetSimulation(true);
+    }
+    useSimulationStore.getState().requestCinematicFireSync(tSec);
     return;
   }
 
   const origin = getCinematicIgnitionCell();
+  const shouldKeepLive = tSec < 176.5;
+
+  // Ensure store + worker run with exact cinematic seed/params and deterministic live tickRate
+  sim.launchScenarioRun({
+    seed: CINEMATIC_SIM_SEED,
+    params: CINEMATIC_FIRE_PARAMS,
+    origins: [{ col: origin.col, row: origin.row, radiusCells: 1 }],
+    autoStart: shouldKeepLive,
+    tickRate: 950,
+  });
+
+  fireRuntimeState.reset();
+
   const engine = new FireSimulationEngine();
   const initDiffs = engine.reset(CINEMATIC_SIM_SEED, [{ x: origin.col, y: origin.row }], []);
   const initRes = engine.buildStepResult(initDiffs);
@@ -133,4 +153,9 @@ export function scrubRealSimulationToTime(tSec: number): void {
       }
     }
   }
+
+  // Push immediate metrics snapshot + synchronize off-thread Web Worker so live spread resumes seamlessly
+  const updatedSim = useSimulationStore.getState();
+  updatedSim.applyWorkerResult([], [], lastRes.clusters, lastRes.metrics, updatedSim.runEpoch, false);
+  updatedSim.requestCinematicFireSync(tSec);
 }

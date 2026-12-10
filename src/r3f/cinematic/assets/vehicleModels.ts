@@ -9,6 +9,7 @@
 // ============================================================
 
 import {
+  BufferGeometry,
   CanvasTexture,
   DoubleSide,
   Group,
@@ -93,6 +94,96 @@ function findMaterialByName(root: Object3D, namePrefix: string): MeshStandardMat
   return found;
 }
 
+interface TrackedDisposables {
+  geometries: Set<BufferGeometry>;
+  materials: Set<Material>;
+}
+
+function createDisposableTracker(root: Object3D): TrackedDisposables {
+  const tracker: TrackedDisposables = {
+    geometries: new Set<BufferGeometry>(),
+    materials: new Set<Material>(),
+  };
+  root.userData.__trackedDisposables = tracker;
+  return tracker;
+}
+
+/**
+ * Replaces mesh materials across `root` and disposes any overwritten per-instance
+ * cloned/procedural materials that are no longer referenced in `root`.
+ * Note: `cloneIsolatedGLTF` clones every material per mesh (`m.clone()`), so
+ * disposing replaced materials here never touches `loadCinematicGLTF`'s cached
+ * GLTF materials or shared GLTF textures across replays.
+ */
+function replaceMeshMaterials(
+  root: Object3D,
+  mapMaterial: (mat: Material, mesh: Mesh) => Material
+): void {
+  const replaced = new Set<Material>();
+  const retained = new Set<Material>();
+
+  root.traverse((obj) => {
+    const m = obj as Mesh;
+    if (!m.isMesh || !m.material) return;
+
+    const prevMats = Array.isArray(m.material) ? m.material : [m.material];
+    const nextMats = prevMats.map((mat) => mapMaterial(mat, m));
+
+    for (const next of nextMats) {
+      retained.add(next);
+    }
+    for (const prev of prevMats) {
+      if (!nextMats.includes(prev)) {
+        replaced.add(prev);
+      }
+    }
+
+    m.material = nextMats.length === 1 ? nextMats[0] : nextMats;
+  });
+
+  for (const prev of replaced) {
+    if (!retained.has(prev) && !prev.userData?.__sharedGltfMaterial) {
+      prev.dispose();
+    }
+  }
+}
+
+export function disposeVehicleAssembly(root: Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (mesh.geometry && !mesh.geometry.userData?.__sharedGltfGeometry) {
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (mat && !mat.userData?.__sharedGltfMaterial) {
+          mat.dispose();
+        }
+      }
+    }
+  });
+
+  const tracker = root.userData.__trackedDisposables as TrackedDisposables | undefined;
+  if (tracker) {
+    for (const geo of tracker.geometries) {
+      if (!geo.userData?.__sharedGltfGeometry) geo.dispose();
+    }
+    for (const mat of tracker.materials) {
+      if (!mat.userData?.__sharedGltfMaterial) mat.dispose();
+    }
+    tracker.geometries.clear();
+    tracker.materials.clear();
+  }
+}
+
+export function disposeVehicleFleet(fleet: LoadedVehicleFleet): void {
+  disposeVehicleAssembly(fleet.suv.root);
+  disposeVehicleAssembly(fleet.truck1.root);
+  disposeVehicleAssembly(fleet.truck2.root);
+  disposeVehicleAssembly(fleet.heli.root);
+}
+
 let cachedHeli112Tex: CanvasTexture | null = null;
 function getHeli112Texture(): CanvasTexture | null {
   if (typeof document === 'undefined') return null;
@@ -117,70 +208,82 @@ function getHeli112Texture(): CanvasTexture | null {
   return cachedHeli112Tex;
 }
 
+export function disposeVehicleTextureCache(): void {
+  if (cachedHeli112Tex) {
+    cachedHeli112Tex.dispose();
+    cachedHeli112Tex = null;
+  }
+}
+
 function upgradeAutomotiveMaterials(
   root: Object3D,
   paintColorHex: string | null,
-  paintHints: string[]
+  paintHints: string[],
+  tracker?: TrackedDisposables
 ): void {
-  const glassMat = new MeshPhysicalMaterial({
-    color: '#0e202c',
-    roughness: 0.06,
-    metalness: 0.22,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    transparent: true,
-    opacity: 0.82,
-  });
+  let glassMat: MeshPhysicalMaterial | null = null;
+  const getGlassMat = (): MeshPhysicalMaterial => {
+    if (!glassMat) {
+      glassMat = new MeshPhysicalMaterial({
+        color: '#0e202c',
+        roughness: 0.06,
+        metalness: 0.22,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        transparent: true,
+        opacity: 0.82,
+      });
+      tracker?.materials.add(glassMat);
+    }
+    return glassMat;
+  };
 
-  root.traverse((obj) => {
-    const m = obj as Mesh;
-    if (!m.isMesh || !m.material) return;
+  replaceMeshMaterials(root, (mat, obj) => {
     const objLower = obj.name.toLowerCase();
-    const mats = Array.isArray(m.material) ? m.material : [m.material];
-    const upgraded = mats.map((mat) => {
-      const matLower = (mat.name || '').toLowerCase();
-      if (
-        objLower.includes('glass') ||
-        objLower.includes('windshield') ||
-        objLower.includes('window') ||
-        matLower.includes('glass') ||
-        matLower.includes('window')
-      ) {
-        return glassMat;
-      }
-      if (
-        mat instanceof MeshStandardMaterial &&
-        !matLower.includes('headlight') &&
-        !matLower.includes('taillight') &&
-        !matLower.includes('beacon') &&
-        !matLower.includes('tire') &&
-        !matLower.includes('rubber') &&
-        paintHints.some((h) => matLower.includes(h))
-      ) {
-        return new MeshPhysicalMaterial({
-          color: paintColorHex ? paintColorHex : mat.color,
-          roughness: 0.22,
-          metalness: 0.35,
-          clearcoat: 0.88,
-          clearcoatRoughness: 0.12,
-          envMapIntensity: 1.3,
-        });
-      }
-      return mat;
-    });
-    m.material = upgraded.length === 1 ? upgraded[0] : upgraded;
+    const matLower = (mat.name || '').toLowerCase();
+    if (
+      objLower.includes('glass') ||
+      objLower.includes('windshield') ||
+      objLower.includes('window') ||
+      matLower.includes('glass') ||
+      matLower.includes('window')
+    ) {
+      return getGlassMat();
+    }
+    if (
+      mat instanceof MeshStandardMaterial &&
+      !matLower.includes('headlight') &&
+      !matLower.includes('taillight') &&
+      !matLower.includes('beacon') &&
+      !matLower.includes('tire') &&
+      !matLower.includes('rubber') &&
+      paintHints.some((h) => matLower.includes(h))
+    ) {
+      const paintMat = new MeshPhysicalMaterial({
+        color: paintColorHex ? paintColorHex : mat.color,
+        roughness: 0.22,
+        metalness: 0.35,
+        clearcoat: 0.88,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 1.3,
+      });
+      tracker?.materials.add(paintMat);
+      return paintMat;
+    }
+    return mat;
   });
 }
 
 export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
   const root = new Group();
   root.name = 'cinematic-family-suv';
+  const tracker = createDisposableTracker(root);
 
   const chassisTiltGroup = new Group();
   root.add(chassisTiltGroup);
 
   const model = cloneIsolatedGLTF(suvGltf, true);
-  upgradeAutomotiveMaterials(model, null, ['pearlsilver', 'paint']);
+  upgradeAutomotiveMaterials(model, null, ['pearlsilver', 'paint'], tracker);
   chassisTiltGroup.add(model);
 
   const wheelRollGroups: Object3D[] = [];
@@ -195,12 +298,24 @@ export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
     if (sp) frontSteerPivots.push(sp);
   }
 
-  const headLightMat =
-    findMaterialByName(model, 'SUVHeadlight') ??
-    new MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef08a', emissiveIntensity: 0.2 });
-  const tailLightMat =
-    findMaterialByName(model, 'SUVTaillight') ??
-    new MeshStandardMaterial({ color: '#991b1b', emissive: '#ef4444', emissiveIntensity: 0.25 });
+  let headLightMat = findMaterialByName(model, 'SUVHeadlight');
+  if (!headLightMat) {
+    headLightMat = new MeshStandardMaterial({
+      color: '#fffbeb',
+      emissive: '#fef08a',
+      emissiveIntensity: 0.2,
+    });
+    tracker.materials.add(headLightMat);
+  }
+  let tailLightMat = findMaterialByName(model, 'SUVTaillight');
+  if (!tailLightMat) {
+    tailLightMat = new MeshStandardMaterial({
+      color: '#991b1b',
+      emissive: '#ef4444',
+      emissiveIntensity: 0.25,
+    });
+    tracker.materials.add(tailLightMat);
+  }
 
   return {
     root,
@@ -223,9 +338,10 @@ export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
 export function buildDetailedFireTruck(truckGltf: GLTF): FireTruckAssembly {
   const root = new Group();
   root.name = 'cinematic-euro-fire-engine';
+  const tracker = createDisposableTracker(root);
 
   const model = cloneIsolatedGLTF(truckGltf, true);
-  upgradeAutomotiveMaterials(model, null, ['emergencycrimson', 'paint']);
+  upgradeAutomotiveMaterials(model, null, ['emergencycrimson', 'paint'], tracker);
   root.add(model);
 
   const wheels: Object3D[] = [];
@@ -234,12 +350,24 @@ export function buildDetailedFireTruck(truckGltf: GLTF): FireTruckAssembly {
     if (w) wheels.push(w);
   }
 
-  const beaconRedMat =
-    findMaterialByName(model, 'BeaconRed') ??
-    new MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 2.0 });
-  const beaconBlueMat =
-    findMaterialByName(model, 'BeaconBlue') ??
-    new MeshStandardMaterial({ color: '#3b82f6', emissive: '#3b82f6', emissiveIntensity: 2.0 });
+  let beaconRedMat = findMaterialByName(model, 'BeaconRed');
+  if (!beaconRedMat) {
+    beaconRedMat = new MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: '#ef4444',
+      emissiveIntensity: 2.0,
+    });
+    tracker.materials.add(beaconRedMat);
+  }
+  let beaconBlueMat = findMaterialByName(model, 'BeaconBlue');
+  if (!beaconBlueMat) {
+    beaconBlueMat = new MeshStandardMaterial({
+      color: '#3b82f6',
+      emissive: '#3b82f6',
+      emissiveIntensity: 2.0,
+    });
+    tracker.materials.add(beaconBlueMat);
+  }
 
   return {
     root,
@@ -263,28 +391,68 @@ export function buildDetailedHelicopter(
 ): HelicopterAssembly {
   const root = new Group();
   root.name = 'cinematic-rescue-helicopter';
+  const tracker = createDisposableTracker(root);
 
   const mainRotorPivot = new Group();
   const tailRotorPivot = new Group();
 
-  const rescueRedMat = new MeshPhysicalMaterial({
-    color: '#d41b22',
-    roughness: 0.24,
-    metalness: 0.42,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.14,
-  });
-  const rescueWhiteMat = new MeshPhysicalMaterial({
-    color: '#f1f5f9',
-    roughness: 0.28,
-    metalness: 0.18,
-    clearcoat: 0.75,
-  });
-  const darkMetalMat = new MeshStandardMaterial({
-    color: '#1e242c',
-    roughness: 0.45,
-    metalness: 0.75,
-  });
+  let rescueRedMat: MeshPhysicalMaterial | null = null;
+  const getRescueRedMat = (): MeshPhysicalMaterial => {
+    if (!rescueRedMat) {
+      rescueRedMat = new MeshPhysicalMaterial({
+        color: '#d41b22',
+        roughness: 0.24,
+        metalness: 0.42,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.14,
+      });
+      tracker.materials.add(rescueRedMat);
+    }
+    return rescueRedMat;
+  };
+
+  let rescueWhiteMat: MeshPhysicalMaterial | null = null;
+  const getRescueWhiteMat = (): MeshPhysicalMaterial => {
+    if (!rescueWhiteMat) {
+      rescueWhiteMat = new MeshPhysicalMaterial({
+        color: '#f1f5f9',
+        roughness: 0.28,
+        metalness: 0.18,
+        clearcoat: 0.75,
+      });
+      tracker.materials.add(rescueWhiteMat);
+    }
+    return rescueWhiteMat;
+  };
+
+  let darkMetalMat: MeshStandardMaterial | null = null;
+  const getDarkMetalMat = (): MeshStandardMaterial => {
+    if (!darkMetalMat) {
+      darkMetalMat = new MeshStandardMaterial({
+        color: '#1e242c',
+        roughness: 0.45,
+        metalness: 0.75,
+      });
+      tracker.materials.add(darkMetalMat);
+    }
+    return darkMetalMat;
+  };
+
+  let windshieldMat: MeshPhysicalMaterial | null = null;
+  const getWindshieldMat = (): MeshPhysicalMaterial => {
+    if (!windshieldMat) {
+      windshieldMat = new MeshPhysicalMaterial({
+        color: '#0d2230',
+        roughness: 0.06,
+        metalness: 0.25,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.72,
+      });
+      tracker.materials.add(windshieldMat);
+    }
+    return windshieldMat;
+  };
 
   if (heliGltf) {
     const modelWrap = new Group();
@@ -300,30 +468,19 @@ export function buildDetailedHelicopter(
       }
       if (obj.name === 'TopFin') topFinObj = obj;
       if (obj.name === 'HelicopterBackWings') backMotorObj = obj;
+    });
 
-      const m = obj as Mesh;
-      if (!m.isMesh || !m.material) return;
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      const mapped = mats.map((mat) => {
-        const name = (mat as Material).name;
-        if (name === 'HelicopterBody_White') return rescueWhiteMat;
-        if (name.startsWith('HelicopterBody')) return rescueRedMat;
-        if (name.startsWith('WindsheildGasket') || name === 'DarkMetal' || name === 'Stand') {
-          return darkMetalMat;
-        }
-        if (name === 'Windsheild' || name === 'WindSheildDark') {
-          return new MeshPhysicalMaterial({
-            color: '#0d2230',
-            roughness: 0.06,
-            metalness: 0.25,
-            clearcoat: 1.0,
-            transparent: true,
-            opacity: 0.72,
-          });
-        }
-        return mat;
-      });
-      m.material = mapped.length === 1 ? mapped[0] : mapped;
+    replaceMeshMaterials(heliScene, (mat) => {
+      const name = mat.name;
+      if (name === 'HelicopterBody_White') return getRescueWhiteMat();
+      if (name.startsWith('HelicopterBody')) return getRescueRedMat();
+      if (name.startsWith('WindsheildGasket') || name === 'DarkMetal' || name === 'Stand') {
+        return getDarkMetalMat();
+      }
+      if (name === 'Windsheild' || name === 'WindSheildDark') {
+        return getWindshieldMat();
+      }
+      return mat;
     });
 
     modelWrap.add(heliScene);
@@ -339,16 +496,17 @@ export function buildDetailedHelicopter(
       fin.position.set(0, 0, 0);
       mainRotorPivot.add(fin);
 
-      const blurDisc = new Mesh(
-        new RingGeometry(1.5, 5.32, 40),
-        new MeshStandardMaterial({
-          color: '#334155',
-          transparent: true,
-          opacity: 0.08,
-          side: DoubleSide,
-          depthWrite: false,
-        })
-      );
+      const blurGeo = new RingGeometry(1.5, 5.32, 40);
+      const blurMat = new MeshStandardMaterial({
+        color: '#334155',
+        transparent: true,
+        opacity: 0.08,
+        side: DoubleSide,
+        depthWrite: false,
+      });
+      tracker.geometries.add(blurGeo);
+      tracker.materials.add(blurMat);
+      const blurDisc = new Mesh(blurGeo, blurMat);
       blurDisc.rotation.x = -Math.PI / 2;
       blurDisc.position.y = 0.03;
       mainRotorPivot.add(blurDisc);
@@ -371,24 +529,27 @@ export function buildDetailedHelicopter(
     const tex112 = getHeli112Texture();
     if (tex112) {
       for (const sx of [-1, 1]) {
-        const badge = new Mesh(
-          new PlaneGeometry(0.68, 0.255),
-          new MeshStandardMaterial({
-            map: tex112,
-            transparent: true,
-            roughness: 0.3,
-            depthWrite: false,
-            polygonOffset: true,
-            polygonOffsetFactor: -1,
-          })
-        );
+        const badgeGeo = new PlaneGeometry(0.68, 0.255);
+        const badgeMat = new MeshStandardMaterial({
+          map: tex112,
+          transparent: true,
+          roughness: 0.3,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        });
+        tracker.geometries.add(badgeGeo);
+        tracker.materials.add(badgeMat);
+        const badge = new Mesh(badgeGeo, badgeMat);
         badge.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
         badge.position.set(sx * 1.055, -0.18, 0.28);
         root.add(badge);
       }
     }
   } else {
-    const hull = new Mesh(new SphereGeometry(1.4, 14, 12), rescueRedMat);
+    const hullGeo = new SphereGeometry(1.4, 14, 12);
+    tracker.geometries.add(hullGeo);
+    const hull = new Mesh(hullGeo, getRescueRedMat());
     hull.scale.set(0.9, 0.9, 2.2);
     root.add(hull, mainRotorPivot, tailRotorPivot);
   }

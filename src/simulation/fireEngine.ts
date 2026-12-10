@@ -222,7 +222,7 @@ export class FireSimulationEngine {
         if (dist > rMax + 0.35) continue;
 
         const idx = nr * GRID_SIZE + nc;
-        if (this.stage[idx] === STAGE_BURNED) continue;
+        if (this.stage[idx] === STAGE_BURNED || this.isBarrierCell(idx)) continue;
 
         if (dist <= coreRadius) {
           this.stage[idx] = STAGE_BURNING;
@@ -502,6 +502,16 @@ export class FireSimulationEngine {
 
             const dx = nc - col;
             const dz = nr - row;
+
+            // Block diagonal spread across a 4-connected barrier when both orthogonal corners are blocked
+            if (dx !== 0 && dz !== 0) {
+              const corner1Idx = row * GRID_SIZE + nc;
+              const corner2Idx = nr * GRID_SIZE + col;
+              if (this.isBarrierCell(corner1Idx) && this.isBarrierCell(corner2Idx)) {
+                continue;
+              }
+            }
+
             const stepLen = Math.hypot(dx, dz);
             const dirX = dx / stepLen;
             const dirZ = dz / stepLen;
@@ -551,13 +561,13 @@ export class FireSimulationEngine {
             const targetCol = Math.round(col + wind.vec.x * hopDist + jitterX);
             const targetRow = Math.round(row + wind.vec.z * hopDist + jitterZ);
             if (targetCol >= 0 && targetCol < GRID_SIZE && targetRow >= 0 && targetRow < GRID_SIZE) {
-              // Check midpoint cell so wide cleared firebreaks intercept low blowing sparks cleanly
-              const midCol = Math.round((col + targetCol) * 0.5);
-              const midRow = Math.round((row + targetRow) * 0.5);
-              const midIdx = midRow * GRID_SIZE + midCol;
               const sIdx = targetRow * GRID_SIZE + targetCol;
-              if (this.stage[sIdx] < STAGE_BURNING && !this.firebreak[midIdx]) {
-                const spotBarrier = this.firebreak[sIdx] ? 0.08 : 1 - this.waterCooling[sIdx] * 0.85;
+              if (
+                this.stage[sIdx] < STAGE_BURNING &&
+                !this.isBarrierCell(sIdx) &&
+                !this.isPathBlockedByBarrier(col, row, targetCol, targetRow)
+              ) {
+                const spotBarrier = 1 - this.waterCooling[sIdx] * 0.85;
                 this.heatDelta[sIdx] += 0.38 * weatherMult * spotBarrier;
               }
             }
@@ -587,7 +597,7 @@ export class FireSimulationEngine {
       const h = this.heat[idx];
       if (h <= 0.001 && st === STAGE_HEALTHY) continue;
 
-      if (h >= 1.0 && !this.firebreak[idx]) {
+      if (h >= 1.0 && !this.isBarrierCell(idx)) {
         this.stage[idx] = STAGE_BURNING;
         this.heat[idx] = 1.0;
         this.burnElapsed[idx] = 0;
@@ -602,6 +612,117 @@ export class FireSimulationEngine {
     }
 
     return this.buildStepResult();
+  }
+
+  private isBarrierCell(idx: number): boolean {
+    return this.firebreak[idx] === 1 || this.initialFuel[idx] <= 0;
+  }
+
+  private isPathBlockedByBarrier(c0: number, r0: number, c1: number, r1: number): boolean {
+    let x = c0;
+    let y = r0;
+    const dx = Math.abs(c1 - c0);
+    const dy = Math.abs(r1 - r0);
+    const sx = c0 < c1 ? 1 : -1;
+    const sy = r0 < r1 ? 1 : -1;
+    let err = dx - dy;
+
+    const maxSteps = dx + dy + 2;
+    for (let step = 0; step < maxSteps; step++) {
+      if (x === c1 && y === r1) break;
+      const prevX = x;
+      const prevY = y;
+      const e2 = 2 * err;
+      let movedX = false;
+      let movedY = false;
+
+      if (e2 > -dy) {
+        err -= dy;
+        x += sx;
+        movedX = true;
+      }
+      if (e2 < dx) {
+        err += dx;
+        y += sy;
+        movedY = true;
+      }
+
+      if (movedX && movedY) {
+        const corner1Idx = prevY * GRID_SIZE + (prevX + sx);
+        const corner2Idx = (prevY + sy) * GRID_SIZE + prevX;
+        if (this.isBarrierCell(corner1Idx) && this.isBarrierCell(corner2Idx)) {
+          return true;
+        }
+      }
+
+      if (this.isBarrierCell(y * GRID_SIZE + x)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Captures currently synced cell/overlay indices so a full reset + fast-forward
+   * can emit cleared diffs for cells that reverted back to healthy/dry.
+   */
+  public captureDirtySyncIndices(): {
+    cellIndices: number[];
+    overlayIndices: number[];
+  } {
+    const cellIndices: number[] = [];
+    const overlayIndices: number[] = [];
+    for (let idx = 0; idx < TOTAL_CELLS; idx++) {
+      if (
+        this.syncedStage[idx] !== STAGE_HEALTHY ||
+        this.syncedIntensity[idx] > 0 ||
+        this.syncedBurnProgress[idx] > 0 ||
+        this.syncedEmber[idx] > 0 ||
+        this.syncedHeat[idx] > 0
+      ) {
+        cellIndices.push(idx);
+      }
+      if (this.syncedFirebreak[idx] !== 0 || this.syncedWater[idx] > 0) {
+        overlayIndices.push(idx);
+      }
+    }
+    return { cellIndices, overlayIndices };
+  }
+
+  /**
+   * Resets internal dirty-diff baseline so the next `buildStepResult()` emits a
+   * full snapshot of all non-default cells/overlays plus any stale cleared cells.
+   */
+  public markFullSnapshotDirty(staleBaseline?: {
+    cellIndices: number[];
+    overlayIndices: number[];
+  }): void {
+    this.syncedStage.fill(STAGE_HEALTHY);
+    this.syncedIntensity.fill(0);
+    this.syncedBurnProgress.fill(0);
+    this.syncedEmber.fill(0);
+    this.syncedHeat.fill(0);
+    this.syncedFirebreak.fill(0);
+    this.syncedWater.fill(0);
+
+    if (staleBaseline) {
+      for (const idx of staleBaseline.cellIndices) {
+        if (
+          this.stage[idx] === STAGE_HEALTHY &&
+          this.intensity[idx] === 0 &&
+          this.burnElapsed[idx] === 0 &&
+          this.emberHeat[idx] === 0 &&
+          this.heat[idx] === 0
+        ) {
+          this.syncedStage[idx] = 255;
+        }
+      }
+      for (const idx of staleBaseline.overlayIndices) {
+        if (this.firebreak[idx] === 0 && this.waterCooling[idx] === 0) {
+          this.syncedFirebreak[idx] = 255;
+        }
+      }
+    }
   }
 
   private collectDirtyCells(): CompactCellDiff[] {

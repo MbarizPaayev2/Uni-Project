@@ -1,8 +1,11 @@
 // ============================================================
 // Staged Spatial Audio Engine for Cinematic Story Intro
+// Pure environmental, foley, vehicle, fire, aviation & subtle
+// underscore audio engine — zero narration, dialogue, or radio.
 // Combines real Public Domain / CC0 Wikimedia audio recordings
-// (/audio/*.ogg) with normalized compressor mixing & distance
-// attenuation driven strictly by live CinematicStoryState.
+// (/audio/*.ogg) with normalized compressor mixing, procedural
+// foley/ambience, and 3D distance attenuation driven by
+// CinematicStoryState and optional CinematicAudioMotionCues.
 // ============================================================
 
 import { Vector3 } from 'three';
@@ -10,10 +13,11 @@ import { useSimulationStore } from '@/store/simulationStore';
 import {
   CAMPFIRE_POS,
   EMBER_LANDING_POS,
+  PICNIC_CENTER_X,
+  PICNIC_CENTER_Z,
   SUV_PARKED_POS,
   type CinematicStoryState,
 } from './timeline';
-import { NARRATION_CUES, type NarrationCue } from './narrationScript';
 
 const AUDIO_FILES = {
   campfire: '/audio/campfire_crackling.ogg',
@@ -25,28 +29,54 @@ const AUDIO_FILES = {
 
 type AudioKey = keyof typeof AUDIO_FILES;
 
+export interface CinematicAudioMotionCues {
+  suvSpeedMps?: number;
+  truckSpeedMps?: number;
+  familyWalkingCount?: number;
+  crewWalkingCount?: number;
+  picnicHandling?: boolean;
+  heliRotorRPM?: number;
+  birdFlushActive?: boolean;
+  wildlifeFleeIntensity?: number;
+  peacefulWildlifeNearby?: boolean;
+}
+
 export class CinematicAudioEngine {
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
-  private duckGain: GainNode | null = null;
-  private narrationGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
 
+  // Forest & Atmosphere
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private forestBedGain: GainNode | null = null;
+  private cricketAirGain: GainNode | null = null;
   private picnicAmbienceGain: GainNode | null = null;
-  private vehicleEngineGain: GainNode | null = null;
-  private vehicleEngineOsc: OscillatorNode | null = null;
+
+  // SUV & Fire Engine Movement
+  private suvEngineGain: GainNode | null = null;
+  private suvEngineOsc: OscillatorNode | null = null;
+  private suvTireGain: GainNode | null = null;
+  private suvTireFilter: BiquadFilterNode | null = null;
+  private truckDieselGain: GainNode | null = null;
+  private truckDieselOsc: OscillatorNode | null = null;
+  private sirenGain: GainNode | null = null;
+
+  // Fire Progression
   private campfireGain: GainNode | null = null;
   private grassFireGain: GainNode | null = null;
   private grassFireFilter: BiquadFilterNode | null = null;
   private wildfireGain: GainNode | null = null;
   private wildfireFilter: BiquadFilterNode | null = null;
+
+  // Aviation & Suppression
   private rotorGain: GainNode | null = null;
-  private waterGain: GainNode | null = null;
+  private rotorSource: AudioBufferSourceNode | null = null;
+  private delugeGain: GainNode | null = null;
+  private hoseGain: GainNode | null = null;
   private steamGain: GainNode | null = null;
-  private sirenGain: GainNode | null = null;
+
+  // Subtle Cinematic Underscore
   private musicGain: GainNode | null = null;
   private musicOscA: OscillatorNode | null = null;
   private musicOscB: OscillatorNode | null = null;
@@ -55,26 +85,28 @@ export class CinematicAudioEngine {
   private loadedLoopsStarted = new Set<AudioKey>();
   private loadingStarted = false;
   private scheduledSources: AudioScheduledSourceNode[] = [];
+  private persistentNodes: AudioNode[] = [];
+  private activeOneShotSources = new Set<AudioScheduledSourceNode>();
 
-  private narrationBuffers = new Map<string, AudioBuffer>();
-  private narrationLoadingStarted = false;
-  private triggeredCueIds = new Set<string>();
-  private activeNarrationSource: AudioBufferSourceNode | null = null;
-  private activeNarrationCueId: string | null = null;
-  private activeNarrationNodes: AudioNode[] = [];
-  private activeSquelchSources: AudioScheduledSourceNode[] = [];
   private noiseBuffer: AudioBuffer | null = null;
   private lastTSec: number | null = null;
-  private wasMuted = true;
-  private allowMidCueResume = false;
-
   private disposed = false;
+
+  // Edge & cadence triggers (all reset cleanly in resetForSeek)
   private lastBirdTrigger = -10;
+  private nextBirdInterval = 2.6;
+  private lastFootstepT = -10;
+  private lastCrewFootstepT = -10;
+  private lastPicnicClinkT = -10;
+  private lastBrushRustleT = -10;
   private wasGrassIgnited = false;
+  private wasBirdFlushed = false;
   private prevSuvDoorsOpen = false;
   private prevTruckDoorsOpen = false;
+
   private campVec = new Vector3(...CAMPFIRE_POS);
   private grassVec = new Vector3(...EMBER_LANDING_POS);
+  private picnicVec = new Vector3(PICNIC_CENTER_X, CAMPFIRE_POS[1], PICNIC_CENTER_Z);
   private suvVec = new Vector3(...SUV_PARKED_POS);
   private wildfireVec = new Vector3(14.5, CAMPFIRE_POS[1], 74.0);
 
@@ -90,6 +122,26 @@ export class CinematicAudioEngine {
       data[i] = last * 2.8;
     }
     return buffer;
+  }
+
+  private trackNode<T extends AudioNode>(node: T): T {
+    this.persistentNodes.push(node);
+    return node;
+  }
+
+  private trackOneShot(
+    src: AudioScheduledSourceNode,
+    cleanupNodes: AudioNode[]
+  ): void {
+    this.activeOneShotSources.add(src);
+    src.onended = () => {
+      this.activeOneShotSources.delete(src);
+      for (const n of cleanupNodes) {
+        try {
+          n.disconnect();
+        } catch {}
+      }
+    };
   }
 
   public ensureInitialized(): boolean {
@@ -111,86 +163,176 @@ export class CinematicAudioEngine {
       const ctx = new AudioCtor();
       this.ctx = ctx;
 
-      // Peak-limiting DynamicsCompressor prevents ANY audio clipping
-      const comp = ctx.createDynamicsCompressor();
+      // Peak-limiting DynamicsCompressor prevents audio clipping
+      const comp = this.trackNode(ctx.createDynamicsCompressor());
       comp.threshold.value = -14;
       comp.knee.value = 12;
       comp.ratio.value = 8;
       comp.attack.value = 0.004;
       comp.release.value = 0.16;
 
-      const master = ctx.createGain();
+      const master = this.trackNode(ctx.createGain());
       master.gain.value = 0.0;
+      comp.connect(master);
       master.connect(ctx.destination);
 
-      // Background ducking bus sits between compressor and masterGain so
-      // ambient/music/fire/rotor beds smoothly dip during voice narration.
-      const duck = ctx.createGain();
-      duck.gain.value = 1.0;
-      comp.connect(duck).connect(master);
-
-      // Dedicated narration bus bypasses compressor so heavy fire/rotor
-      // dynamics never pump or squash vocal clarity.
-      const narrationGain = ctx.createGain();
-      narrationGain.gain.value = 1.08;
-      narrationGain.connect(master);
-
       this.compressor = comp;
-      this.duckGain = duck;
-      this.narrationGain = narrationGain;
       this.masterGain = master;
 
       const noiseBuf = this.createPinkNoiseBuffer(ctx, 3.0);
       this.noiseBuffer = noiseBuf;
 
-      // 1. Forest Wind Gust Layer
+      // 1a. Forest Canopy Ambience Bed
+      const forestSrc = ctx.createBufferSource();
+      forestSrc.buffer = noiseBuf;
+      forestSrc.loop = true;
+      const forestFilter = this.trackNode(ctx.createBiquadFilter());
+      forestFilter.type = 'lowpass';
+      forestFilter.frequency.value = 520;
+      const forestBedGain = this.trackNode(ctx.createGain());
+      forestBedGain.gain.value = 0.0;
+      forestSrc.connect(forestFilter).connect(forestBedGain).connect(comp);
+      forestSrc.start();
+      this.scheduledSources.push(forestSrc);
+      this.persistentNodes.push(forestSrc);
+      this.forestBedGain = forestBedGain;
+
+      // 1b. Soft Woodland Cricket / High Air Texture
+      const cricketSrc = ctx.createBufferSource();
+      cricketSrc.buffer = noiseBuf;
+      cricketSrc.loop = true;
+      const cricketFilter = this.trackNode(ctx.createBiquadFilter());
+      cricketFilter.type = 'bandpass';
+      cricketFilter.frequency.value = 3900;
+      cricketFilter.Q.value = 3.4;
+      const cricketAirGain = this.trackNode(ctx.createGain());
+      cricketAirGain.gain.value = 0.0;
+      cricketSrc.connect(cricketFilter).connect(cricketAirGain).connect(comp);
+      cricketSrc.start();
+      this.scheduledSources.push(cricketSrc);
+      this.persistentNodes.push(cricketSrc);
+      this.cricketAirGain = cricketAirGain;
+
+      // 1c. Modulated Forest Wind Gust Layer
       const windSrc = ctx.createBufferSource();
       windSrc.buffer = noiseBuf;
       windSrc.loop = true;
-      const windFilter = ctx.createBiquadFilter();
+      const windFilter = this.trackNode(ctx.createBiquadFilter());
       windFilter.type = 'bandpass';
-      windFilter.frequency.value = 320;
+      windFilter.frequency.value = 310;
       windFilter.Q.value = 1.1;
-      const windGain = ctx.createGain();
+      const windGain = this.trackNode(ctx.createGain());
       windGain.gain.value = 0.0;
       windSrc.connect(windFilter).connect(windGain).connect(comp);
       windSrc.start();
       this.scheduledSources.push(windSrc);
+      this.persistentNodes.push(windSrc);
       this.windFilter = windFilter;
       this.windGain = windGain;
 
-      // 2. Stage A Campfire Channel (wired to campfire_crackling.ogg once decoded)
-      const campfireGain = ctx.createGain();
+      // 1d. Family Picnic Warm Outdoor Air
+      const picnicSrc = ctx.createBufferSource();
+      picnicSrc.buffer = noiseBuf;
+      picnicSrc.loop = true;
+      const picnicFilter = this.trackNode(ctx.createBiquadFilter());
+      picnicFilter.type = 'bandpass';
+      picnicFilter.frequency.value = 1120;
+      picnicFilter.Q.value = 1.3;
+      const picnicAmbienceGain = this.trackNode(ctx.createGain());
+      picnicAmbienceGain.gain.value = 0.0;
+      picnicSrc.connect(picnicFilter).connect(picnicAmbienceGain).connect(comp);
+      picnicSrc.start();
+      this.scheduledSources.push(picnicSrc);
+      this.persistentNodes.push(picnicSrc);
+      this.picnicAmbienceGain = picnicAmbienceGain;
+
+      // 2a. SUV Engine Idle/Cruise Oscillator
+      const suvOsc = ctx.createOscillator();
+      suvOsc.type = 'sawtooth';
+      suvOsc.frequency.value = 56;
+      const suvEngFilter = this.trackNode(ctx.createBiquadFilter());
+      suvEngFilter.type = 'lowpass';
+      suvEngFilter.frequency.value = 145;
+      const suvEngGain = this.trackNode(ctx.createGain());
+      suvEngGain.gain.value = 0.0;
+      suvOsc.connect(suvEngFilter).connect(suvEngGain).connect(comp);
+      suvOsc.start();
+      this.scheduledSources.push(suvOsc);
+      this.persistentNodes.push(suvOsc);
+      this.suvEngineOsc = suvOsc;
+      this.suvEngineGain = suvEngGain;
+
+      // 2b. SUV Granular Gravel / Dirt-Track Tire Crunch Loop
+      const tireSrc = ctx.createBufferSource();
+      tireSrc.buffer = noiseBuf;
+      tireSrc.loop = true;
+      const tireFilter = this.trackNode(ctx.createBiquadFilter());
+      tireFilter.type = 'bandpass';
+      tireFilter.frequency.value = 920;
+      tireFilter.Q.value = 0.85;
+      const tireGain = this.trackNode(ctx.createGain());
+      tireGain.gain.value = 0.0;
+      tireSrc.connect(tireFilter).connect(tireGain).connect(comp);
+      tireSrc.start();
+      this.scheduledSources.push(tireSrc);
+      this.persistentNodes.push(tireSrc);
+      this.suvTireFilter = tireFilter;
+      this.suvTireGain = tireGain;
+
+      // 3a. Heavy Fire Truck Diesel Rumble
+      const truckOsc = ctx.createOscillator();
+      truckOsc.type = 'sawtooth';
+      truckOsc.frequency.value = 42;
+      const truckFilter = this.trackNode(ctx.createBiquadFilter());
+      truckFilter.type = 'lowpass';
+      truckFilter.frequency.value = 130;
+      const truckGain = this.trackNode(ctx.createGain());
+      truckGain.gain.value = 0.0;
+      truckOsc.connect(truckFilter).connect(truckGain).connect(comp);
+      truckOsc.start();
+      this.scheduledSources.push(truckOsc);
+      this.persistentNodes.push(truckOsc);
+      this.truckDieselOsc = truckOsc;
+      this.truckDieselGain = truckGain;
+
+      // 3b. Fire Engine Approach Siren (wired to firetruck_siren.ogg)
+      const sirenGain = this.trackNode(ctx.createGain());
+      sirenGain.gain.value = 0.0;
+      sirenGain.connect(comp);
+      this.sirenGain = sirenGain;
+
+      // 4a. Campfire Crackle (wired to campfire_crackling.ogg)
+      const campfireGain = this.trackNode(ctx.createGain());
       campfireGain.gain.value = 0.0;
       campfireGain.connect(comp);
       this.campfireGain = campfireGain;
 
-      // 3. Stage B/C Synchronized Dry Grass Ignition & Spread Channel
-      const grassFilter = ctx.createBiquadFilter();
+      // 4b. Dry Grass Ignition & Spread (wired to dry_grass_ignition.ogg + crackle bed)
+      const grassFilter = this.trackNode(ctx.createBiquadFilter());
       grassFilter.type = 'bandpass';
       grassFilter.frequency.value = 1850;
       grassFilter.Q.value = 0.65;
-      const grassGain = ctx.createGain();
+      const grassGain = this.trackNode(ctx.createGain());
       grassGain.gain.value = 0.0;
       grassFilter.connect(grassGain).connect(comp);
       this.grassFireFilter = grassFilter;
       this.grassFireGain = grassGain;
 
-      // Subtle grass crackle noise bed underneath real recording for crisp highs
       const grassBed = ctx.createBufferSource();
       grassBed.buffer = noiseBuf;
       grassBed.loop = true;
-      const grassBedScale = ctx.createGain();
-      grassBedScale.gain.value = 0.25;
+      const grassBedScale = this.trackNode(ctx.createGain());
+      grassBedScale.gain.value = 0.22;
       grassBed.connect(grassBedScale).connect(grassFilter);
       grassBed.start();
       this.scheduledSources.push(grassBed);
+      this.persistentNodes.push(grassBed);
 
-      // 4. Stage D Wildfire Crown Roar Channel
-      const wildfireFilter = ctx.createBiquadFilter();
+      // 4c. Wildfire Crown Roar (wired to wildfire_roar.ogg + roar bed)
+      const wildfireFilter = this.trackNode(ctx.createBiquadFilter());
       wildfireFilter.type = 'lowpass';
       wildfireFilter.frequency.value = 650;
-      const wildfireGain = ctx.createGain();
+      const wildfireGain = this.trackNode(ctx.createGain());
       wildfireGain.gain.value = 0.0;
       wildfireFilter.connect(wildfireGain).connect(comp);
       this.wildfireFilter = wildfireFilter;
@@ -199,121 +341,96 @@ export class CinematicAudioEngine {
       const roarBed = ctx.createBufferSource();
       roarBed.buffer = noiseBuf;
       roarBed.loop = true;
-      const roarBedScale = ctx.createGain();
-      roarBedScale.gain.value = 0.35;
+      const roarBedScale = this.trackNode(ctx.createGain());
+      roarBedScale.gain.value = 0.34;
       roarBed.connect(roarBedScale).connect(wildfireFilter);
       roarBed.start();
       this.scheduledSources.push(roarBed);
+      this.persistentNodes.push(roarBed);
 
-      // 5. Helicopter Rotor & Arrival Channel
-      const rotorGain = ctx.createGain();
+      // 5a. Helicopter Turbine / Rotor (wired to helicopter_rotor.ogg)
+      const rotorGain = this.trackNode(ctx.createGain());
       rotorGain.gain.value = 0.0;
       rotorGain.connect(comp);
       this.rotorGain = rotorGain;
 
-      // 6. Water Deluge & Fire Hose Pressurized Spray
-      const waterSrc = ctx.createBufferSource();
-      waterSrc.buffer = noiseBuf;
-      waterSrc.loop = true;
-      const waterFilter = ctx.createBiquadFilter();
-      waterFilter.type = 'highpass';
-      waterFilter.frequency.value = 880;
-      const waterGain = ctx.createGain();
-      waterGain.gain.value = 0.0;
-      waterSrc.connect(waterFilter).connect(waterGain).connect(comp);
-      waterSrc.start();
-      this.scheduledSources.push(waterSrc);
-      this.waterGain = waterGain;
+      // 5b. Pressurized Bambi Bucket Water Deluge Torrent
+      const delugeSrc = ctx.createBufferSource();
+      delugeSrc.buffer = noiseBuf;
+      delugeSrc.loop = true;
+      const delugeLow = this.trackNode(ctx.createBiquadFilter());
+      delugeLow.type = 'lowpass';
+      delugeLow.frequency.value = 1450;
+      const delugeHigh = this.trackNode(ctx.createBiquadFilter());
+      delugeHigh.type = 'highpass';
+      delugeHigh.frequency.value = 220;
+      const delugeGain = this.trackNode(ctx.createGain());
+      delugeGain.gain.value = 0.0;
+      delugeSrc
+        .connect(delugeHigh)
+        .connect(delugeLow)
+        .connect(delugeGain)
+        .connect(comp);
+      delugeSrc.start();
+      this.scheduledSources.push(delugeSrc);
+      this.persistentNodes.push(delugeSrc);
+      this.delugeGain = delugeGain;
 
-      // 7. Distant Emergency Truck Siren
-      const sirenGain = ctx.createGain();
-      sirenGain.gain.value = 0.0;
-      sirenGain.connect(comp);
-      this.sirenGain = sirenGain;
+      // 5c. Ground Hose Pressurized Jet Spray
+      const hoseSrc = ctx.createBufferSource();
+      hoseSrc.buffer = noiseBuf;
+      hoseSrc.loop = true;
+      const hoseFilter = this.trackNode(ctx.createBiquadFilter());
+      hoseFilter.type = 'highpass';
+      hoseFilter.frequency.value = 1100;
+      const hoseGain = this.trackNode(ctx.createGain());
+      hoseGain.gain.value = 0.0;
+      hoseSrc.connect(hoseFilter).connect(hoseGain).connect(comp);
+      hoseSrc.start();
+      this.scheduledSources.push(hoseSrc);
+      this.persistentNodes.push(hoseSrc);
+      this.hoseGain = hoseGain;
 
-      // 1b. Forest Canopy Ambience Bed
-      const forestSrc = ctx.createBufferSource();
-      forestSrc.buffer = noiseBuf;
-      forestSrc.loop = true;
-      const forestFilter = ctx.createBiquadFilter();
-      forestFilter.type = 'lowpass';
-      forestFilter.frequency.value = 540;
-      const forestBedGain = ctx.createGain();
-      forestBedGain.gain.value = 0.0;
-      forestSrc.connect(forestFilter).connect(forestBedGain).connect(comp);
-      forestSrc.start();
-      this.scheduledSources.push(forestSrc);
-      this.forestBedGain = forestBedGain;
-
-      // 1c. Family Picnic Warm Outdoor Ambience (Act 2–3)
-      const picnicSrc = ctx.createBufferSource();
-      picnicSrc.buffer = noiseBuf;
-      picnicSrc.loop = true;
-      const picnicFilter = ctx.createBiquadFilter();
-      picnicFilter.type = 'bandpass';
-      picnicFilter.frequency.value = 1150;
-      picnicFilter.Q.value = 1.4;
-      const picnicAmbienceGain = ctx.createGain();
-      picnicAmbienceGain.gain.value = 0.0;
-      picnicSrc.connect(picnicFilter).connect(picnicAmbienceGain).connect(comp);
-      picnicSrc.start();
-      this.scheduledSources.push(picnicSrc);
-      this.picnicAmbienceGain = picnicAmbienceGain;
-
-      // 1d. Vehicle Engine Drive/Idle Rumble (SUV & Fire Engine)
-      const engOsc = ctx.createOscillator();
-      engOsc.type = 'sawtooth';
-      engOsc.frequency.value = 58;
-      const engFilter = ctx.createBiquadFilter();
-      engFilter.type = 'lowpass';
-      engFilter.frequency.value = 160;
-      const engGain = ctx.createGain();
-      engGain.gain.value = 0.0;
-      engOsc.connect(engFilter).connect(engGain).connect(comp);
-      engOsc.start();
-      this.scheduledSources.push(engOsc);
-      this.vehicleEngineOsc = engOsc;
-      this.vehicleEngineGain = engGain;
-
-      // 6b. Suppression Steam Hiss
+      // 5d. Suppression Steam Hiss
       const steamSrc = ctx.createBufferSource();
       steamSrc.buffer = noiseBuf;
       steamSrc.loop = true;
-      const steamFilter = ctx.createBiquadFilter();
+      const steamFilter = this.trackNode(ctx.createBiquadFilter());
       steamFilter.type = 'bandpass';
       steamFilter.frequency.value = 2600;
       steamFilter.Q.value = 0.8;
-      const steamGain = ctx.createGain();
+      const steamGain = this.trackNode(ctx.createGain());
       steamGain.gain.value = 0.0;
       steamSrc.connect(steamFilter).connect(steamGain).connect(comp);
       steamSrc.start();
       this.scheduledSources.push(steamSrc);
+      this.persistentNodes.push(steamSrc);
       this.steamGain = steamGain;
 
-      // 8. Adaptive Cinematic Musical Underscore (Warm Fifth Pad across Acts 1–8)
-      const padOsc = ctx.createOscillator();
-      padOsc.type = 'sine';
-      padOsc.frequency.value = 196;
+      // 6. Subtle Cinematic Ambient Underscore Pad
+      const padOscA = ctx.createOscillator();
+      padOscA.type = 'sine';
+      padOscA.frequency.value = 196;
       const padOscB = ctx.createOscillator();
       padOscB.type = 'triangle';
       padOscB.frequency.value = 293.66;
-      const padFilter = ctx.createBiquadFilter();
+      const padFilter = this.trackNode(ctx.createBiquadFilter());
       padFilter.type = 'lowpass';
-      padFilter.frequency.value = 480;
-      const musicGain = ctx.createGain();
+      padFilter.frequency.value = 420;
+      const musicGain = this.trackNode(ctx.createGain());
       musicGain.gain.value = 0.0;
-      padOsc.connect(padFilter);
+      padOscA.connect(padFilter);
       padOscB.connect(padFilter);
       padFilter.connect(musicGain).connect(comp);
-      padOsc.start();
+      padOscA.start();
       padOscB.start();
-      this.scheduledSources.push(padOsc, padOscB);
-      this.musicOscA = padOsc;
+      this.scheduledSources.push(padOscA, padOscB);
+      this.persistentNodes.push(padOscA, padOscB);
+      this.musicOscA = padOscA;
       this.musicOscB = padOscB;
       this.musicGain = musicGain;
 
       void this.preloadRealAudioBuffers();
-      void this.preloadNarrationBuffers();
 
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => {});
@@ -324,216 +441,18 @@ export class CinematicAudioEngine {
     }
   }
 
-  private async preloadNarrationBuffers(): Promise<void> {
-    if (this.narrationLoadingStarted || !this.ctx || this.disposed) return;
-    this.narrationLoadingStarted = true;
-    const ctx = this.ctx;
-
-    await Promise.all(
-      NARRATION_CUES.map(async (cue) => {
-        try {
-          const res = await fetch(cue.audioUrl);
-          if (!res.ok || this.disposed) return;
-          const ab = await res.arrayBuffer();
-          if (this.disposed) return;
-          const buf = await ctx.decodeAudioData(ab);
-          if (this.disposed) return;
-          this.narrationBuffers.set(cue.id, buf);
-        } catch {
-          // Non-fatal: subtitle captions remain visible even if a clip fails to fetch
-        }
-      })
-    );
-  }
-
-  public stopActiveNarration(): void {
-    if (this.activeNarrationSource) {
-      const src = this.activeNarrationSource;
-      this.activeNarrationSource = null;
-      this.activeNarrationCueId = null;
-      src.onended = null;
-      try {
-        src.stop();
-      } catch {}
-    }
-    for (const s of this.activeSquelchSources) {
-      try {
-        s.stop();
-        s.disconnect();
-      } catch {}
-    }
-    this.activeSquelchSources = [];
-    for (const node of this.activeNarrationNodes) {
-      try {
-        node.disconnect();
-      } catch {}
-    }
-    this.activeNarrationNodes = [];
-
-    if (this.ctx && this.duckGain) {
-      this.duckGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.22);
-    }
-  }
-
   public resetForSeek(tSec: number): void {
-    this.stopActiveNarration();
-    this.triggeredCueIds.clear();
-    for (const cue of NARRATION_CUES) {
-      if (cue.endSec <= tSec) {
-        this.triggeredCueIds.add(cue.id);
-      }
-    }
-    this.allowMidCueResume = true;
-  }
-
-  private scheduleDispatcherSquelch(
-    startTime: number,
-    durationSec: number,
-    isClosing: boolean,
-    destination: AudioNode
-  ): void {
-    if (!this.ctx || !this.noiseBuffer) return;
-    const ctx = this.ctx;
-
-    const sqSrc = ctx.createBufferSource();
-    sqSrc.buffer = this.noiseBuffer;
-    sqSrc.loop = true;
-
-    const sqFilter = ctx.createBiquadFilter();
-    sqFilter.type = 'bandpass';
-    sqFilter.frequency.value = isClosing ? 2150 : 1850;
-    sqFilter.Q.value = 1.6;
-
-    const sqGain = ctx.createGain();
-    sqGain.gain.setValueAtTime(0.0001, startTime);
-    sqGain.gain.linearRampToValueAtTime(isClosing ? 0.052 : 0.036, startTime + 0.015);
-    sqGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
-
-    sqSrc.connect(sqFilter).connect(sqGain).connect(destination);
-    sqSrc.start(startTime);
-    sqSrc.stop(startTime + durationSec + 0.01);
-
-    this.activeSquelchSources.push(sqSrc);
-    this.activeNarrationNodes.push(sqSrc, sqFilter, sqGain);
-  }
-
-  private startNarrationCue(cue: NarrationCue, tSec: number): void {
-    if (!this.ctx || !this.narrationGain || this.disposed) return;
-    const buf = this.narrationBuffers.get(cue.id);
-    if (!buf) return;
-
-    const offset = Math.max(0, tSec - cue.startSec);
-    if (offset >= buf.duration - 0.25) {
-      this.triggeredCueIds.add(cue.id);
-      return;
-    }
-
-    this.stopActiveNarration();
-
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-    const remaining = Math.max(0.1, buf.duration - offset);
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-
-    const cleanupNodes: AudioNode[] = [src];
-
-    if (cue.speaker === 'dispatcher') {
-      // Realistic VHF radio bandpass (380 Hz - 2800 Hz) + soft squelch tail
-      const hpf = ctx.createBiquadFilter();
-      hpf.type = 'highpass';
-      hpf.frequency.value = 380;
-      hpf.Q.value = 0.85;
-
-      const lpf = ctx.createBiquadFilter();
-      lpf.type = 'lowpass';
-      lpf.frequency.value = 2800;
-      lpf.Q.value = 0.9;
-
-      const midBoost = ctx.createBiquadFilter();
-      midBoost.type = 'peaking';
-      midBoost.frequency.value = 1450;
-      midBoost.Q.value = 1.1;
-      midBoost.gain.value = 3.2;
-
-      const radioGain = ctx.createGain();
-      radioGain.gain.value = 1.12;
-
-      src
-        .connect(hpf)
-        .connect(lpf)
-        .connect(midBoost)
-        .connect(radioGain)
-        .connect(this.narrationGain);
-      cleanupNodes.push(hpf, lpf, midBoost, radioGain);
-
-      if (offset < 0.2) {
-        this.scheduleDispatcherSquelch(now, 0.055, false, this.narrationGain);
-      }
-      this.scheduleDispatcherSquelch(
-        now + Math.max(0.05, remaining - 0.04),
-        0.15,
-        true,
-        this.narrationGain
-      );
-    } else {
-      src.connect(this.narrationGain);
-    }
-
-    this.activeNarrationSource = src;
-    this.activeNarrationCueId = cue.id;
-    this.activeNarrationNodes = cleanupNodes;
-    this.triggeredCueIds.add(cue.id);
-
-    this.duckGain?.gain.setTargetAtTime(0.48, now, 0.12);
-
-    src.onended = () => {
-      if (this.activeNarrationSource !== src) return;
-      this.activeNarrationSource = null;
-      this.activeNarrationCueId = null;
-      for (const n of this.activeNarrationNodes) {
-        try {
-          n.disconnect();
-        } catch {}
-      }
-      this.activeNarrationNodes = [];
-      this.activeSquelchSources = [];
-      if (this.ctx && this.duckGain && !this.disposed) {
-        this.duckGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.25);
-      }
-    };
-
-    src.start(now, offset);
-  }
-
-  private updateNarration(tSec: number): void {
-    if (!this.ctx || this.ctx.state !== 'running' || this.disposed) return;
-
-    const allowMid = this.allowMidCueResume;
-    this.allowMidCueResume = false;
-
-    for (const cue of NARRATION_CUES) {
-      if (this.triggeredCueIds.has(cue.id)) continue;
-
-      const inStartWindow = tSec >= cue.startSec && tSec <= cue.startSec + 1.2;
-      const inResumeWindow =
-        allowMid && tSec >= cue.startSec && tSec <= cue.endSec - 1.5;
-
-      if (inStartWindow || inResumeWindow) {
-        if (this.narrationBuffers.has(cue.id)) {
-          this.startNarrationCue(cue, tSec);
-        } else if (allowMid) {
-          // Keep resume eligibility while buffer finishes decoding
-          this.allowMidCueResume = true;
-        }
-        break;
-      }
-
-      if (tSec > cue.endSec - 1.5) {
-        this.triggeredCueIds.add(cue.id);
-      }
-    }
+    this.lastBirdTrigger = -10;
+    this.nextBirdInterval = 2.4;
+    this.lastFootstepT = -10;
+    this.lastCrewFootstepT = -10;
+    this.lastPicnicClinkT = -10;
+    this.lastBrushRustleT = -10;
+    this.wasGrassIgnited = tSec > 100.8;
+    this.wasBirdFlushed = tSec > 106.5;
+    this.prevSuvDoorsOpen = false;
+    this.prevTruckDoorsOpen = false;
+    this.lastTSec = tSec;
   }
 
   private async preloadRealAudioBuffers(): Promise<void> {
@@ -567,27 +486,28 @@ export class CinematicAudioEngine {
     src.buffer = buf;
     src.loop = true;
 
-    // Normalize per recorded track RMS cleanly so no track overpowers or vanishes
-    const norm = this.ctx.createGain();
+    const norm = this.trackNode(this.ctx.createGain());
     if (key === 'campfire') {
       norm.gain.value = 1.6;
       if (this.campfireGain) src.connect(norm).connect(this.campfireGain);
     } else if (key === 'grass') {
-      norm.gain.value = 4.2; // dry_grass_ignition.ogg RMS ~0.0065
+      norm.gain.value = 4.2;
       if (this.grassFireFilter) src.connect(norm).connect(this.grassFireFilter);
     } else if (key === 'wildfire') {
       norm.gain.value = 2.0;
       if (this.wildfireFilter) src.connect(norm).connect(this.wildfireFilter);
     } else if (key === 'rotor') {
       norm.gain.value = 1.35;
+      this.rotorSource = src;
       if (this.rotorGain) src.connect(norm).connect(this.rotorGain);
     } else if (key === 'siren') {
-      norm.gain.value = 0.16; // siren RMS 0.38 -> tamed cleanly
+      norm.gain.value = 0.16;
       if (this.sirenGain) src.connect(norm).connect(this.sirenGain);
     }
 
     src.start();
     this.scheduledSources.push(src);
+    this.persistentNodes.push(src);
   }
 
   private triggerIgnitionTransient(): void {
@@ -600,49 +520,269 @@ export class CinematicAudioEngine {
       oneShot.loop = false;
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(3.6, now + 0.14);
+      g.gain.linearRampToValueAtTime(3.4, now + 0.14);
       g.gain.exponentialRampToValueAtTime(0.01, now + 3.4);
       oneShot.connect(g).connect(this.compressor);
-      oneShot.start(now, 0.25, 3.6);
-      this.scheduledSources.push(oneShot);
+      this.trackOneShot(oneShot, [oneShot, g]);
+      oneShot.start(now, 0.25, 3.5);
+    } else if (this.noiseBuffer) {
+      const whoosh = this.ctx.createBufferSource();
+      whoosh.buffer = this.noiseBuffer;
+      whoosh.loop = false;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(900, now);
+      filter.frequency.exponentialRampToValueAtTime(2200, now + 0.35);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.18, now + 0.1);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+      whoosh.connect(filter).connect(g).connect(this.compressor);
+      this.trackOneShot(whoosh, [whoosh, filter, g]);
+      whoosh.start(now, 0, 1.15);
     }
   }
 
-  private triggerBirdChirp(): void {
+  private triggerBirdChirp(sparse: boolean): void {
     if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
+    const speciesRoll = Math.random();
+
+    if (speciesRoll < 0.28) {
+      // Soft distant wood-dove / owl coo in serene clearing
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const baseCoo = 430 + Math.random() * 55;
+      osc.frequency.setValueAtTime(baseCoo, now);
+      osc.frequency.exponentialRampToValueAtTime(baseCoo * 0.88, now + 0.34);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(sparse ? 0.014 : 0.02, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+      osc.connect(g).connect(this.compressor);
+      this.trackOneShot(osc, [osc, g]);
+      osc.start(now);
+      osc.stop(now + 0.4);
+      return;
+    }
+
+    const noteCount = sparse ? 2 : 2 + Math.floor(Math.random() * 3);
+    const base =
+      speciesRoll < 0.65
+        ? 1880 + Math.random() * 520
+        : 2550 + Math.random() * 680;
+
+    for (let i = 0; i < noteCount; i++) {
+      const start = now + i * (0.095 + Math.random() * 0.055);
+      const dur = 0.075 + Math.random() * 0.045;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const noteFreq = base * (1 + (i % 2 === 0 ? 0.04 : 0.24));
+      osc.frequency.setValueAtTime(noteFreq, start);
+      osc.frequency.exponentialRampToValueAtTime(
+        noteFreq * (1.2 + Math.random() * 0.18),
+        start + dur * 0.55
+      );
+      osc.frequency.exponentialRampToValueAtTime(noteFreq * 0.92, start + dur);
+
+      const peak = (sparse ? 0.015 : 0.022) * (1 - i * 0.12);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(peak, start + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+      osc.connect(g).connect(this.compressor);
+      this.trackOneShot(osc, [osc, g]);
+      osc.start(start);
+      osc.stop(start + dur + 0.015);
+    }
+  }
+
+  private triggerBirdFlush(): void {
+    if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    // Rapid startled wing-beat bursts from flushing woodland flock
+    if (this.noiseBuffer) {
+      for (let i = 0; i < 6; i++) {
+        const st = now + i * 0.115;
+        const flap = this.ctx.createBufferSource();
+        flap.buffer = this.noiseBuffer;
+        flap.loop = false;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 680 + (5 - i) * 90;
+        bp.Q.value = 1.25;
+        const g = this.ctx.createGain();
+        const peak = 0.068 * Math.pow(0.84, i);
+        g.gain.setValueAtTime(0.0001, st);
+        g.gain.linearRampToValueAtTime(peak, st + 0.024);
+        g.gain.exponentialRampToValueAtTime(0.0001, st + 0.095);
+        flap.connect(bp).connect(g).connect(this.compressor);
+        this.trackOneShot(flap, [flap, bp, g]);
+        flap.start(st, Math.random() * 1.4, 0.105);
+      }
+    }
+
+    // Two brief sharp alarm calls tapering away cleanly
+    for (let i = 0; i < 3; i++) {
+      const st = now + 0.05 + i * 0.24;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const f = 2950 - i * 210;
+      osc.frequency.setValueAtTime(f, st);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.72, st + 0.11);
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(0.022 * Math.pow(0.76, i), st + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + 0.12);
+      osc.connect(g).connect(this.compressor);
+      this.trackOneShot(osc, [osc, g]);
+      osc.start(st);
+      osc.stop(st + 0.13);
+    }
+  }
+
+  private triggerWildlifeBrush(intensity: number): void {
+    if (
+      !this.ctx ||
+      !this.compressor ||
+      !this.noiseBuffer ||
+      this.ctx.state !== 'running'
+    )
+      return;
+    const gain = Math.min(0.045, Math.max(0, intensity) * 0.042);
+    if (gain <= 0.003) return;
+    const now = this.ctx.currentTime;
+
+    const rustle = this.ctx.createBufferSource();
+    rustle.buffer = this.noiseBuffer;
+    rustle.loop = false;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1450 + Math.random() * 550;
+    bp.Q.value = 0.95;
     const g = this.ctx.createGain();
-    osc.type = 'sine';
-    const base = 1850 + Math.random() * 650;
-    osc.frequency.setValueAtTime(base, now);
-    osc.frequency.exponentialRampToValueAtTime(base * 1.38, now + 0.07);
-    osc.frequency.exponentialRampToValueAtTime(base * 0.92, now + 0.14);
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.032, now + 0.03);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
-    osc.connect(g).connect(this.compressor);
-    osc.start(now);
-    osc.stop(now + 0.18);
+    g.gain.linearRampToValueAtTime(gain, now + 0.045);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    rustle.connect(bp).connect(g).connect(this.compressor);
+    this.trackOneShot(rustle, [rustle, bp, g]);
+    rustle.start(now, Math.random() * 1.8, 0.26);
   }
 
   private triggerDoorThud(heavy = false): void {
     if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
+
+    // Low body thump
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(heavy ? 110 : 145, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + 0.14);
+    osc.frequency.setValueAtTime(heavy ? 105 : 142, now);
+    osc.frequency.exponentialRampToValueAtTime(heavy ? 32 : 38, now + 0.15);
     g.gain.setValueAtTime(0.001, now);
     g.gain.linearRampToValueAtTime(heavy ? 0.24 : 0.16, now + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
     osc.connect(g).connect(this.compressor);
+    this.trackOneShot(osc, [osc, g]);
     osc.start(now);
-    osc.stop(now + 0.19);
+    osc.stop(now + 0.2);
+
+    // Mechanical latch transient
+    if (this.noiseBuffer) {
+      const click = this.ctx.createBufferSource();
+      click.buffer = this.noiseBuffer;
+      click.loop = false;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = heavy ? 1350 : 1750;
+      filter.Q.value = 1.6;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(0.0001, now);
+      cg.gain.linearRampToValueAtTime(heavy ? 0.06 : 0.04, now + 0.006);
+      cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+      click.connect(filter).connect(cg).connect(this.compressor);
+      this.trackOneShot(click, [click, filter, cg]);
+      click.start(now, Math.random() * 1.2, 0.065);
+    }
   }
 
-  private distAtten(camPos: Vector3, srcPos: Vector3, refDist: number, maxDist: number): number {
+  private triggerFootstep(heavyBoots: boolean, gainScale: number): void {
+    if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    if (gainScale <= 0.02) return;
+    const now = this.ctx.currentTime;
+
+    // Soft organic earth thump
+    const osc = this.ctx.createOscillator();
+    const thumpGain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(heavyBoots ? 88 : 108, now);
+    osc.frequency.exponentialRampToValueAtTime(heavyBoots ? 36 : 48, now + 0.065);
+    thumpGain.gain.setValueAtTime(0.0001, now);
+    thumpGain.gain.linearRampToValueAtTime(
+      (heavyBoots ? 0.055 : 0.032) * gainScale,
+      now + 0.01
+    );
+    thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+    osc.connect(thumpGain).connect(this.compressor);
+    this.trackOneShot(osc, [osc, thumpGain]);
+    osc.start(now);
+    osc.stop(now + 0.085);
+
+    // Grass / forest duff brush burst
+    if (this.noiseBuffer) {
+      const brush = this.ctx.createBufferSource();
+      brush.buffer = this.noiseBuffer;
+      brush.loop = false;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value =
+        (heavyBoots ? 540 : 760) + (Math.random() - 0.5) * 140;
+      filter.Q.value = 1.1;
+      const bg = this.ctx.createGain();
+      bg.gain.setValueAtTime(0.0001, now);
+      bg.gain.linearRampToValueAtTime(
+        (heavyBoots ? 0.048 : 0.03) * gainScale,
+        now + 0.014
+      );
+      bg.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+      brush.connect(filter).connect(bg).connect(this.compressor);
+      this.trackOneShot(brush, [brush, filter, bg]);
+      brush.start(now, Math.random() * 2.0, 0.1);
+    }
+  }
+
+  private triggerPicnicClink(gainScale: number): void {
+    if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    if (gainScale <= 0.02) return;
+    const now = this.ctx.currentTime;
+
+    const partials = [1180 + Math.random() * 180, 1790 + Math.random() * 240];
+    for (let i = 0; i < partials.length; i++) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(partials[i], now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(
+        (i === 0 ? 0.016 : 0.011) * gainScale,
+        now + 0.006
+      );
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      osc.connect(g).connect(this.compressor);
+      this.trackOneShot(osc, [osc, g]);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    }
+  }
+
+  private distAtten(
+    camPos: Vector3,
+    srcPos: Vector3,
+    refDist: number,
+    maxDist: number
+  ): number {
     const d = camPos.distanceTo(srcPos);
     if (d <= refDist) return 1.0;
     if (d >= maxDist) return 0.12;
@@ -656,7 +796,8 @@ export class CinematicAudioEngine {
     camPos: Vector3,
     heliPos: Vector3,
     muted: boolean,
-    volume: number
+    volume: number,
+    cues?: CinematicAudioMotionCues
   ): void {
     if (this.disposed) return;
 
@@ -670,23 +811,10 @@ export class CinematicAudioEngine {
     this.lastTSec = tSec;
 
     if (muted) {
-      if (!this.wasMuted) {
-        this.wasMuted = true;
-        if (this.activeNarrationCueId) {
-          // Allow resuming the interrupted cue if unmuted before its end window
-          this.triggeredCueIds.delete(this.activeNarrationCueId);
-        }
-        this.stopActiveNarration();
-      }
       if (this.ctx && this.masterGain) {
         this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
       }
       return;
-    }
-
-    if (this.wasMuted) {
-      this.wasMuted = false;
-      this.allowMidCueResume = true;
     }
 
     if (!this.ctx) {
@@ -695,45 +823,119 @@ export class CinematicAudioEngine {
     if (!this.ctx || !this.masterGain) return;
 
     const now = this.ctx.currentTime;
-    const targetMaster = Math.max(0, Math.min(1, volume)) * 0.82;
+    const targetMaster = Math.max(0, Math.min(1, volume)) * 0.84;
     this.masterGain.gain.setTargetAtTime(targetMaster, now, 0.08);
     if (targetMaster <= 0.001) return;
 
-    // Drive synchronized documentary narration & radio dispatch
-    this.updateNarration(tSec);
+    // ------------------------------------------------------------------
+    // a) Forest Ambience & Wildlife
+    // ------------------------------------------------------------------
+    const peacefulFactor =
+      story.sceneNumber <= 2 ? 1.0 : story.sceneNumber === 7 ? 0.55 : 0.25;
+    const forestVol = 0.024 + peacefulFactor * 0.052;
+    this.forestBedGain?.gain.setTargetAtTime(
+      forestVol * (1 - story.handoverFadeOut),
+      now,
+      0.24
+    );
 
-    // Gentle morning birdsong in serene Acts 1–2 (and quiet return in Act 7 contrast)
-    if ((story.sceneNumber <= 2 || story.sceneNumber === 7) && tSec - this.lastBirdTrigger > (story.sceneNumber === 7 ? 4.8 : 2.8)) {
-      this.lastBirdTrigger = tSec;
-      this.triggerBirdChirp();
-    }
+    const cricketShimmer =
+      0.7 + 0.3 * Math.sin(tSec * 2.7) * Math.cos(tSec * 1.1);
+    const cricketVol =
+      (story.sceneNumber <= 2 ? 0.014 : story.sceneNumber === 7 ? 0.007 : 0.0) *
+      cricketShimmer *
+      (1 - story.handoverFadeOut);
+    this.cricketAirGain?.gain.setTargetAtTime(cricketVol, now, 0.28);
 
-    // Layer 1: Forest Canopy Ambience & Layer 2: Wind Gusts
-    const forestVol = story.sceneNumber <= 3 ? 0.075 : story.sceneNumber >= 7 ? 0.045 : 0.025;
-    this.forestBedGain?.gain.setTargetAtTime(forestVol, now, 0.22);
-
-    const windVol = 0.06 + story.windIntensity * 0.22;
+    const gustMod =
+      0.78 +
+      0.22 * (0.5 + 0.5 * Math.sin(tSec * 0.43 + Math.sin(tSec * 0.17) * 0.8));
+    const windVol =
+      (0.05 + story.windIntensity * 0.22) *
+      gustMod *
+      (1 - story.handoverFadeOut * 0.7);
     this.windGain?.gain.setTargetAtTime(windVol, now, 0.16);
     this.windFilter?.frequency.setTargetAtTime(
-      290 + story.windIntensity * 420,
+      275 + story.windIntensity * 430 * gustMod,
       now,
       0.18
     );
 
-    // Layer 3: Vehicle Engine (SUV arrival/departure + Fire Engine arrival) & Door Thuds
-    const suvMoving =
-      story.suvVisible && (story.carArrivalT < 0.99 || story.carDepartureT > 0.01);
-    const truckMoving =
-      story.truckArrivalT > 0.01 && story.truckArrivalT < 0.98;
-    const engAtten = this.distAtten(camPos, this.suvVec, 8.0, 75.0);
-    const engVol = suvMoving ? 0.08 * engAtten : truckMoving ? 0.12 : 0.0;
-    this.vehicleEngineGain?.gain.setTargetAtTime(engVol, now, 0.15);
-    this.vehicleEngineOsc?.frequency.setTargetAtTime(
-      truckMoving ? 46 : 62 + story.carDepartureT * 26,
+    const peacefulWildlife =
+      (story.sceneNumber <= 2 ||
+        story.sceneNumber === 7 ||
+        Boolean(cues?.peacefulWildlifeNearby)) &&
+      !story.grassIgnitionActive &&
+      (story.sceneNumber <= 3 || story.sceneNumber >= 7);
+
+    if (peacefulWildlife && tSec - this.lastBirdTrigger > this.nextBirdInterval) {
+      this.lastBirdTrigger = tSec;
+      this.nextBirdInterval =
+        (story.sceneNumber === 7 ? 3.8 : 2.1) + Math.random() * 2.1;
+      this.triggerBirdChirp(story.sceneNumber === 7);
+    }
+
+    const birdFlushingNow =
+      cues?.birdFlushActive ?? (tSec >= 100.5 && tSec <= 106.5);
+    if (birdFlushingNow && !this.wasBirdFlushed) {
+      this.wasBirdFlushed = true;
+      this.triggerBirdFlush();
+    } else if (!birdFlushingNow && tSec < 100.2 && this.wasBirdFlushed) {
+      this.wasBirdFlushed = false;
+    }
+
+    const fleeIntensity =
+      cues?.wildlifeFleeIntensity ??
+      (tSec >= 102.0 && tSec <= 124.0 ? 0.65 : 0.0);
+    if (fleeIntensity > 0.12 && tSec - this.lastBrushRustleT >= 0.68) {
+      this.lastBrushRustleT = tSec;
+      this.triggerWildlifeBrush(fleeIntensity);
+    }
+
+    // Warm outdoor air around family picnic
+    const picnicVol =
+      story.familyAlpha > 0.2 && story.sceneNumber <= 3
+        ? 0.028 * story.familyAlpha
+        : 0.0;
+    this.picnicAmbienceGain?.gain.setTargetAtTime(picnicVol, now, 0.22);
+
+    // ------------------------------------------------------------------
+    // b) SUV & Dirt-Track Movement
+    // ------------------------------------------------------------------
+    const fallbackSuvMoving =
+      story.suvVisible &&
+      ((story.carArrivalT > 0.005 && story.carArrivalT < 0.99) ||
+        (story.carDepartureT > 0.01 && story.carDepartureT < 0.99));
+    const suvSpeed = Math.max(
+      0,
+      cues?.suvSpeedMps ?? (fallbackSuvMoving ? 5.2 : 0)
+    );
+    const suvSpeedNorm = Math.min(1, suvSpeed / 7.5);
+    const suvAtten = this.distAtten(camPos, this.suvVec, 8.0, 75.0);
+
+    const suvEngVol =
+      suvSpeed > 0.05
+        ? (0.042 + suvSpeedNorm * 0.048) * suvAtten
+        : story.suvVisible && story.sceneNumber === 2 && story.carArrivalT >= 0.99 && story.suvDoorsOpenT < 0.1
+        ? 0.018 * suvAtten
+        : 0.0;
+    this.suvEngineGain?.gain.setTargetAtTime(suvEngVol, now, 0.14);
+    this.suvEngineOsc?.frequency.setTargetAtTime(
+      54 + suvSpeedNorm * 34,
       now,
-      0.15
+      0.14
     );
 
+    // Gravel / dirt-track tire crunch strictly scaled by suvSpeedMps (0 when parked)
+    const gravelVol = suvSpeed > 0.05 ? suvSpeedNorm * 0.085 * suvAtten : 0.0;
+    this.suvTireGain?.gain.setTargetAtTime(gravelVol, now, 0.1);
+    this.suvTireFilter?.frequency.setTargetAtTime(
+      760 + suvSpeedNorm * 520,
+      now,
+      0.12
+    );
+
+    // Car & Fire Engine Door Thuds
     const suvDoorsNow = story.suvDoorsOpenT > 0.35;
     if (suvDoorsNow !== this.prevSuvDoorsOpen) {
       this.prevSuvDoorsOpen = suvDoorsNow;
@@ -745,27 +947,73 @@ export class CinematicAudioEngine {
       this.triggerDoorThud(true);
     }
 
-    // Layer 4: Family Picnic Warm Outdoor Ambience
-    const picnicVol =
-      story.familyAlpha > 0.2 && story.sceneNumber <= 3 ? 0.032 * story.familyAlpha : 0.0;
-    this.picnicAmbienceGain?.gain.setTargetAtTime(picnicVol, now, 0.2);
+    // ------------------------------------------------------------------
+    // c) Footsteps & Picnic Gear Handling
+    // ------------------------------------------------------------------
+    const fallbackFamilyWalking =
+      story.familyVisible &&
+      ((story.setupStageT > 0.02 && story.setupStageT < 0.96) ||
+        (story.cleanupStageT > 0.02 && story.cleanupStageT < 0.96) ||
+        (story.familyDepartureT > 0.02 && story.familyDepartureT < 0.96))
+        ? 2
+        : 0;
+    const familyWalkingCount = Math.max(
+      0,
+      cues?.familyWalkingCount ?? fallbackFamilyWalking
+    );
+    if (familyWalkingCount > 0 && tSec - this.lastFootstepT >= 0.52) {
+      this.lastFootstepT = tSec;
+      const picnicAtten = this.distAtten(camPos, this.picnicVec, 6.0, 42.0);
+      const countScale = Math.min(1.4, 0.78 + familyWalkingCount * 0.18);
+      this.triggerFootstep(false, picnicAtten * countScale);
+    }
 
-    // Stage A: Cozy Campfire Crackle (attenuated by distance to stone campfire pit)
+    const fallbackCrewWalking =
+      story.groundCrewsActive &&
+      ((story.crewAdvanceT > 0.02 && story.crewAdvanceT < 0.96) ||
+        (story.crewInspectT > 0.02 && story.crewInspectT < 0.96) ||
+        (story.crewBoardT > 0.02 && story.crewBoardT < 0.96))
+        ? 2
+        : 0;
+    const crewWalkingCount = Math.max(
+      0,
+      cues?.crewWalkingCount ?? fallbackCrewWalking
+    );
+    if (crewWalkingCount > 0 && tSec - this.lastCrewFootstepT >= 0.44) {
+      this.lastCrewFootstepT = tSec;
+      const crewAtten = this.distAtten(camPos, this.wildfireVec, 10.0, 62.0);
+      const countScale = Math.min(1.4, 0.8 + crewWalkingCount * 0.16);
+      this.triggerFootstep(true, crewAtten * countScale);
+    }
+
+    const fallbackPicnicHandling =
+      story.familyVisible &&
+      ((story.setupStageT > 0.12 && story.setupStageT < 0.92) ||
+        (story.bbqActiveT > 0.1 && story.bbqActiveT < 0.92) ||
+        (story.cleanupStageT > 0.05 && story.cleanupStageT < 0.85));
+    const picnicHandling = cues?.picnicHandling ?? fallbackPicnicHandling;
+    if (picnicHandling && tSec - this.lastPicnicClinkT >= 1.4) {
+      this.lastPicnicClinkT = tSec;
+      const picnicAtten = this.distAtten(camPos, this.picnicVec, 5.5, 36.0);
+      this.triggerPicnicClink(picnicAtten);
+    }
+
+    // ------------------------------------------------------------------
+    // d) Fire Progression
+    // ------------------------------------------------------------------
     const campAtten = this.distAtten(camPos, this.campVec, 5.5, 48.0);
     const campVol = story.campfireLevel * 0.22 * campAtten;
     this.campfireGain?.gain.setTargetAtTime(campVol, now, 0.14);
 
-    // Stage B/C: Exact Ember Touchdown Dry Grass Ignition (strictly zero while ember airborne)
     if (story.grassIgnitionActive && !this.wasGrassIgnited) {
       this.wasGrassIgnited = true;
       this.triggerIgnitionTransient();
     } else if (!story.grassIgnitionActive && this.wasGrassIgnited) {
-      // Allow clean backward scrub replay
       this.wasGrassIgnited = false;
     }
 
     const grassAtten = this.distAtten(camPos, this.grassVec, 6.0, 58.0);
-    const grassVol = story.grassFireIntensity * 0.45 * grassAtten;
+    const grassVol = story.grassFireIntensity * 0.44 * grassAtten;
     this.grassFireGain?.gain.setTargetAtTime(grassVol, now, 0.12);
     this.grassFireFilter?.frequency.setTargetAtTime(
       1400 + story.grassFireIntensity * 1100,
@@ -773,8 +1021,10 @@ export class CinematicAudioEngine {
       0.15
     );
 
-    // Stage D: Wildfire Escalation Roar (tracks real simulation activeBurningCount + story.wildfireScale!)
-    const liveFireNorm = Math.min(1, useSimulationStore.getState().metrics.activeBurningCount / 220);
+    const liveFireNorm = Math.min(
+      1,
+      useSimulationStore.getState().metrics.activeBurningCount / 220
+    );
     const effectiveFire = Math.max(story.wildfireScale, liveFireNorm * 0.9);
     const fireAtten = this.distAtten(camPos, this.wildfireVec, 18.0, 110.0);
     const roarVol = Math.pow(effectiveFire, 0.85) * 0.46 * fireAtten;
@@ -785,41 +1035,102 @@ export class CinematicAudioEngine {
       0.22
     );
 
-    // Aviation: Helicopter Rotor attenuated cleanly by 3D distance to camera
+    // ------------------------------------------------------------------
+    // e) Emergency Response & Aviation
+    // ------------------------------------------------------------------
+    const fallbackTruckMoving =
+      story.truckArrivalT > 0.01 && story.truckArrivalT < 0.98;
+    const truckSpeed = Math.max(
+      0,
+      cues?.truckSpeedMps ?? (fallbackTruckMoving ? 6.4 : 0)
+    );
+    const truckSpeedNorm = Math.min(1, truckSpeed / 9.0);
+    const truckEngineActive =
+      truckSpeed > 0.05
+        ? 0.065 + truckSpeedNorm * 0.065
+        : story.groundCrewsActive
+        ? 0.022
+        : 0.0;
+    this.truckDieselGain?.gain.setTargetAtTime(truckEngineActive, now, 0.16);
+    this.truckDieselOsc?.frequency.setTargetAtTime(
+      38 + truckSpeedNorm * 20,
+      now,
+      0.15
+    );
+
+    const truckSirenActive =
+      cues?.truckSpeedMps !== undefined
+        ? truckSpeed > 0.35 && story.sceneNumber === 6 && story.truckArrivalT < 0.97
+        : story.truckArrivalT > 0.02 && story.truckArrivalT < 0.95;
+    this.sirenGain?.gain.setTargetAtTime(
+      truckSirenActive ? 0.18 : 0.0,
+      now,
+      0.16
+    );
+
+    const heliRpm = Math.max(
+      0,
+      Math.min(1.25, cues?.heliRotorRPM ?? (story.heliActive ? 1.0 : 0.0))
+    );
     const heliAtten = this.distAtten(camPos, heliPos, 22.0, 130.0);
-    const rotorVol = story.heliActive ? 0.36 * heliAtten : 0.0;
+    const emptyDepartureFade =
+      story.heliWaterState === 'returning_empty'
+        ? Math.max(0.05, 1.0 - Math.max(0, (story.heliFlightT - 0.55) / 0.45))
+        : 1.0;
+    const rotorVol =
+      story.heliActive && heliRpm > 0.01
+        ? 0.36 * Math.min(1.1, 0.3 + heliRpm * 0.7) * heliAtten * emptyDepartureFade
+        : 0.0;
     this.rotorGain?.gain.setTargetAtTime(rotorVol, now, 0.14);
+    if (this.rotorSource) {
+      this.rotorSource.playbackRate.setTargetAtTime(
+        0.58 + heliRpm * 0.44,
+        now,
+        0.16
+      );
+    }
 
-    // Water Deluge + Ground Hose Jet Pressurized Spray + Suppression Steam Hiss
-    const waterVol =
-      (story.waterDropT > 0.02 && story.waterDropT < 0.96 ? 0.32 : 0.0) +
-      story.hoseStreamLevel * 0.24;
-    this.waterGain?.gain.setTargetAtTime(waterVol, now, 0.1);
-    this.steamGain?.gain.setTargetAtTime(story.suppressionSteam * 0.18, now, 0.14);
+    // Water Deluge (cuts off cleanly when tank empties) + Ground Hose + Steam
+    const tankReleasing =
+      story.waterDropT > 0.02 &&
+      story.waterDropT < 0.96 &&
+      story.bucketFillLevel > 0.01;
+    this.delugeGain?.gain.setTargetAtTime(
+      tankReleasing ? 0.34 : 0.0,
+      now,
+      tankReleasing ? 0.09 : 0.045
+    );
+    this.hoseGain?.gain.setTargetAtTime(
+      story.hoseStreamLevel * 0.24,
+      now,
+      0.1
+    );
+    this.steamGain?.gain.setTargetAtTime(
+      story.suppressionSteam * 0.18,
+      now,
+      0.14
+    );
 
-    // Subtle Emergency Truck Siren while rolling in along lane
-    const truckArriving =
-      story.truckArrivalT > 0.02 && story.truckArrivalT < 0.95;
-    this.sirenGain?.gain.setTargetAtTime(truckArriving ? 0.18 : 0.0, now, 0.18);
-
-    // Adaptive Cinematic Musical Underscore across Acts 1–8
+    // ------------------------------------------------------------------
+    // f) Subtle Cinematic Underscore
+    // ------------------------------------------------------------------
     let targetPadVol = 0.0;
     let freqA = 196;
     let freqB = 293.66;
     if (story.sceneNumber <= 2) {
-      targetPadVol = 0.035; // Warm pastoral opening
+      targetPadVol = 0.028;
       freqA = 196;
       freqB = 293.66;
     } else if (story.sceneNumber === 4 || story.sceneNumber === 5) {
-      targetPadVol = 0.048 * Math.max(0.4, story.wildfireScale); // Somber low tension
+      targetPadVol = 0.04 * Math.max(0.4, story.wildfireScale);
       freqA = 146.83;
       freqB = 220.0;
     } else if (story.sceneNumber === 6) {
-      targetPadVol = 0.042; // Urgent rescue fifth
+      targetPadVol = 0.036;
       freqA = 164.81;
       freqB = 246.94;
     } else if (story.sceneNumber >= 7) {
-      targetPadVol = 0.072 * (1 - story.handoverFadeOut); // Poignant aftermath / final message
+      targetPadVol = 0.056 * (1 - story.handoverFadeOut);
       freqA = 196;
       freqB = 293.66;
     }
@@ -830,8 +1141,8 @@ export class CinematicAudioEngine {
 
   public dispose(): void {
     if (this.disposed) return;
-    this.stopActiveNarration();
     this.disposed = true;
+
     for (const s of this.scheduledSources) {
       try {
         s.stop();
@@ -839,11 +1150,28 @@ export class CinematicAudioEngine {
       } catch {}
     }
     this.scheduledSources = [];
+
+    for (const s of this.activeOneShotSources) {
+      try {
+        s.onended = null;
+        s.stop();
+        s.disconnect();
+      } catch {}
+    }
+    this.activeOneShotSources.clear();
+
+    for (const n of this.persistentNodes) {
+      try {
+        n.disconnect();
+      } catch {}
+    }
+    this.persistentNodes = [];
+
+    this.rotorSource = null;
     this.buffers = {};
     this.loadedLoopsStarted.clear();
-    this.narrationBuffers.clear();
-    this.triggeredCueIds.clear();
     this.noiseBuffer = null;
+
     if (this.ctx) {
       try {
         void this.ctx.close();

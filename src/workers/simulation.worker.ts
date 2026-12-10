@@ -4,23 +4,46 @@
 // Emits ONLY dirty compact diffs + spatial fire clusters + scalar metrics.
 // ============================================================
 
+import { worldToGrid } from '@/lib/worldGrid';
 import { FireSimulationEngine } from '@/simulation/fireEngine';
-import type { WorkerInMessage, WorkerOutMessage } from '@/types';
+import type {
+  SimulationParams,
+  WorkerInMessage,
+  WorkerOutMessage,
+  WorkerSyncCinematicMessage,
+} from '@/types';
+
+/** Deterministic cinematic wildfire configuration matching `src/r3f/cinematic/realFireSync.ts` */
+const CINEMATIC_SIM_SEED = 20261202;
+const CINEMATIC_EMBER_WORLD = { x: 8.4, z: 89.2 };
+const CINEMATIC_FIRE_PARAMS: SimulationParams = {
+  windSpeed: 20,
+  windDirection: 340,
+  temperature: 32,
+  humidity: 32,
+  vegetationDensity: 'medium',
+  fuelMoisture: 14,
+  slopeAngle: 14,
+  interventionLevel: 0,
+};
+
+type ExtendedWorkerInMessage = WorkerInMessage;
+type ExtendedWorkerOutMessage = WorkerOutMessage;
 
 interface WorkerScope {
   addEventListener: (
     type: 'message',
     listener: (event: MessageEvent<unknown>) => void
   ) => void;
-  postMessage: (message: WorkerOutMessage) => void;
+  postMessage: (message: ExtendedWorkerOutMessage) => void;
 }
 
 const workerScope = self as unknown as WorkerScope;
 const engine = new FireSimulationEngine();
 
-function isValidWorkerInMessage(data: unknown): data is WorkerInMessage {
+function isValidWorkerInMessage(data: unknown): data is ExtendedWorkerInMessage {
   if (!data || typeof data !== 'object') return false;
-  const msg = data as Partial<WorkerInMessage>;
+  const msg = data as Partial<ExtendedWorkerInMessage>;
 
   if (
     typeof msg.requestId !== 'number' ||
@@ -53,6 +76,11 @@ function isValidWorkerInMessage(data: unknown): data is WorkerInMessage {
       return Array.isArray((msg as { cells?: unknown }).cells);
     case 'TICK':
       return Boolean(msg.params && typeof msg.params === 'object');
+    case 'SYNC_CINEMATIC': {
+      const syncMsg = msg as Partial<WorkerSyncCinematicMessage>;
+      const tVal = syncMsg.payload?.tSec ?? syncMsg.payload?.timeSec;
+      return typeof tVal === 'number' && Number.isFinite(tVal);
+    }
     default:
       return false;
   }
@@ -150,6 +178,83 @@ workerScope.addEventListener('message', (event: MessageEvent<unknown>) => {
         requestId: data.requestId,
         epoch: data.epoch,
         ...res,
+      });
+      return;
+    }
+
+    if (data.type === 'SYNC_CINEMATIC') {
+      const payload = data.payload;
+      const rawT = payload.tSec ?? payload.timeSec ?? 0;
+      const tSec = Math.max(0, Number.isFinite(rawT) ? rawT : 0);
+      const seed = payload.seed ?? CINEMATIC_SIM_SEED;
+      const params = payload.params ?? CINEMATIC_FIRE_PARAMS;
+      const defaultOriginGrid = worldToGrid(
+        CINEMATIC_EMBER_WORLD.x,
+        CINEMATIC_EMBER_WORLD.z
+      );
+      const origin = payload.origin ?? {
+        col: defaultOriginGrid.col,
+        row: defaultOriginGrid.row,
+      };
+
+      const staleBaseline = engine.captureDirtySyncIndices();
+
+      if (tSec < 105.5) {
+        engine.reset(seed, [], []);
+      } else {
+        engine.reset(seed, [{ x: origin.col, y: origin.row }], []);
+        let lastRes = engine.buildStepResult();
+
+        const fireEnd = Math.min(176.5, tSec);
+        const totalTicks = Math.max(
+          1,
+          Math.min(90, Math.floor((fireEnd - 105.5) * 1.05))
+        );
+
+        const heliDropTick = Math.floor((162.5 - 105.5) * 1.05);
+        const hoseStartTick = Math.floor((168.0 - 105.5) * 1.05);
+
+        for (let k = 1; k <= totalTicks; k++) {
+          lastRes = engine.step(0.5, params);
+
+          if (
+            k === heliDropTick ||
+            k === heliDropTick + 4 ||
+            k === heliDropTick + 8
+          ) {
+            const target = lastRes.clusters[0];
+            if (target) {
+              const tg = worldToGrid(target.worldX, target.worldZ);
+              lastRes = engine.applyWaterSuppression(tg.col, tg.row, 5, 0.92);
+            }
+          }
+
+          if (k >= hoseStartTick && k % 3 === 0) {
+            for (const c of lastRes.clusters.slice(0, 3)) {
+              const cg = worldToGrid(c.worldX, c.worldZ);
+              lastRes = engine.applyWaterSuppression(cg.col, cg.row, 4, 0.85);
+            }
+          }
+        }
+
+        if (tSec >= 175.8) {
+          for (let pass = 0; pass < 3; pass++) {
+            for (const c of lastRes.clusters) {
+              const cg = worldToGrid(c.worldX, c.worldZ);
+              lastRes = engine.applyWaterSuppression(cg.col, cg.row, 6, 1.0);
+            }
+          }
+        }
+      }
+
+      engine.markFullSnapshotDirty(staleBaseline);
+      const snapshotRes = engine.buildStepResult();
+      workerScope.postMessage({
+        type: 'TICK_RESULT',
+        requestId: data.requestId,
+        epoch: data.epoch,
+        isSyncSnapshot: true,
+        ...snapshotRes,
       });
     }
   } catch (err) {

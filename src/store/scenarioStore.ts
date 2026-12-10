@@ -433,6 +433,10 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
       missionRunNonce: state.missionRunNonce + 1,
       activeTool: 'NONE',
       firebreakHasAnchor: false,
+      waterCooldownRemaining: 0,
+      waterUsed: 0,
+      firebreakCooldownRemaining: 0,
+      firebreakCellsBuilt: 0,
       lastToolFeedbackAz: null,
       elapsedScenarioSeconds: 0,
       lastSyncedSimSeconds: 0,
@@ -443,6 +447,12 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
       eventLog: [],
       latestToast: null,
       evaluation: null,
+      guidedDemoActive: false,
+      guidedDemoMessageAz: null,
+      guidedDemoSegmentIdx: 0,
+      helicopterCooldownRemaining: 0,
+      helicopterDropsUsed: 0,
+      helicopterFlight: null,
     }));
   },
 
@@ -778,8 +788,9 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
     const simElapsed = metrics.elapsedSimSeconds;
     const dtSim = Math.max(0, simElapsed - state.lastSyncedSimSeconds);
 
-    // Pause cleanly freezes timers & progression
-    if (simState.isPaused || !simState.isRunning) {
+    // Pause cleanly freezes timers & progression, unless the fire simulation itself
+    // just completed (all fire extinguished -> metrics.isCompleted === true).
+    if (simState.isPaused || (!simState.isRunning && !metrics.isCompleted)) {
       return;
     }
 
@@ -803,7 +814,7 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
         : 0;
 
     const triggeredSet = new Set(state.triggeredEventIds);
-    const result = evaluateScenarioStep({
+    let result = evaluateScenarioStep({
       scenario,
       runtime,
       snapshot: {
@@ -818,6 +829,35 @@ export const useScenarioStore = create<ScenarioStoreState>((set, get) => ({
       waterMax: scenario.resources.waterMax,
       triggeredEventIds: triggeredSet,
     });
+
+    // If all fire is extinguished (metrics.isCompleted === true -> worker stopped) and
+    // containment is already complete without breaching any zone, prevent an early <8s
+    // hold deadlock by finalizing stabilization evaluation cleanly.
+    if (
+      metrics.isCompleted &&
+      activeBurning === 0 &&
+      metrics.burnedCount > 0 &&
+      !result.shouldFail &&
+      !result.shouldComplete &&
+      result.spawnOrigins.length === 0 &&
+      !isContainmentPending(scenario, result.objectives)
+    ) {
+      result = evaluateScenarioStep({
+        scenario,
+        runtime,
+        snapshot: {
+          cellStage: fireRuntimeState.cellStage,
+          cellFirebreak: fireRuntimeState.cellFirebreak,
+          burningCells: fireRuntimeState.burningCells,
+          metrics,
+        },
+        elapsedScenarioSeconds: Math.max(8, nextElapsed),
+        stabilizeTimerSeconds: Math.max(scenario.stabilizeHoldSeconds, nextStabHold),
+        waterRemaining: nextWater,
+        waterMax: scenario.resources.waterMax,
+        triggeredEventIds: triggeredSet,
+      });
+    }
 
     if (result.weatherPatch) {
       simState.setParams(result.weatherPatch);

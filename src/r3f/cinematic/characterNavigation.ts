@@ -91,6 +91,8 @@ export interface CharacterNavState {
   pose: HumanPoseMode;
   reach: number;
   stridePhase: number;
+  speedMps: number;
+  gaitBlend: number;
   carryProp: boolean;
 }
 
@@ -122,6 +124,22 @@ function easeTrapezoid(uRaw: number, edge = 0.14): number {
     return 1 - v * e * (s * s * s - 0.5 * s * s * s * s);
   }
   return v * (u - 0.5 * e);
+}
+
+/** Exact analytical derivative du_eased / du_raw of easeTrapezoid. */
+function easeTrapezoidDeriv(uRaw: number, edge = 0.14): number {
+  const u = clamp01(uRaw);
+  const e = Math.min(0.45, Math.max(0.05, edge));
+  const v = 1 / (1 - e);
+  if (u <= e) {
+    const s = u / e;
+    return v * (3 * s * s - 2 * s * s * s);
+  }
+  if (u >= 1 - e) {
+    const s = (1 - u) / e;
+    return v * (3 * s * s - 2 * s * s * s);
+  }
+  return v;
 }
 
 function wrapAngle(rad: number): number {
@@ -466,14 +484,17 @@ const SON_DOOR_Z = 104.15;
 const DAUGHTER_DOOR_X = -5.5;
 const DAUGHTER_DOOR_Z = 103.65;
 
+// ── Biomechanical Stride Constants (1:1 radians when rawPhaseRad=true) ───────
+// 1 full gait cycle (Left step + Right step) = 2 * PI radians per ~1.52m (adults) or ~1.24m (kids)
+const ADULT_RAD_PER_M = (Math.PI * 2) / 1.52; // ~4.134 rad/m (~0.76 m/step, ~2.0 steps/s @ 1.5 m/s)
+const CHILD_RAD_PER_M = (Math.PI * 2) / 1.24; // ~5.067 rad/m (~0.62 m/step, ~2.3 steps/s @ 1.45 m/s)
+
 // ── Precomputed Smooth Spline Legs ────────────────────────────────────────────
 const FATHER_ARRIVE_PATH = buildCubicSplinePath([
   [FATHER_GATE_X, FATHER_GATE_Z],
-  [-4.3, 105.5],
-  [-2.7, 101.6],
-  [-1.45, 97.65],
-  [0.42, 96.72],
-  [1.82, 97.68],
+  [-3.6, 103.8],
+  [-0.4, 101.4],
+  [2.1, 99.85],
   [FATHER_COOLER_STAND_X, FATHER_COOLER_STAND_Z],
 ]);
 const FATHER_BBQ_PATH = buildCubicSplinePath([
@@ -488,26 +509,23 @@ const FATHER_CLEAN_PATH = buildCubicSplinePath([
 ]);
 const FATHER_DEPART_PATH = buildCubicSplinePath([
   [FATHER_COOLER_STAND_X, FATHER_COOLER_STAND_Z],
-  [1.85, 97.68],
-  [1.1, 97.48],
-  [0.32, 96.72],
-  [-1.45, 97.65],
-  [-3.6, 102.0],
+  [2.1, 99.85],
+  [-0.4, 101.4],
+  [-3.6, 103.8],
   [FATHER_GATE_X - 0.35, FATHER_GATE_Z],
 ]);
 
 const MOTHER_ARRIVE_PATH = buildCubicSplinePath([
   [MOTHER_DOOR_X, MOTHER_DOOR_Z],
-  [-2.0, 101.2],
-  [2.2, 100.8],
+  [-1.9, 101.2],
+  [2.1, 100.4],
   [MOTHER_BASKET_STAND_X, MOTHER_BASKET_STAND_Z],
 ]);
 
 const SON_ARRIVE_PATH = buildCubicSplinePath([
   [SON_DOOR_X, SON_DOOR_Z],
-  [-1.5, 102.2],
-  [3.2, 101.0],
-  [5.8, 99.6],
+  [-1.8, 102.3],
+  [2.5, 100.6],
   [SON_DROP_X, SON_DROP_Z],
 ]);
 const SON_SHORE_PATH = buildCubicSplinePath([
@@ -534,17 +552,15 @@ const SON_PACK_PATH = buildCubicSplinePath([
 ]);
 const SON_DEPART_PATH = buildCubicSplinePath([
   [SON_DROP_X, SON_DROP_Z],
-  [5.8, 100.3],
-  [2.5, 101.8],
-  [-2.2, 102.8],
+  [2.6, 100.8],
+  [-1.8, 102.6],
   [SON_DOOR_X - 0.35, SON_DOOR_Z],
 ]);
 
 const DAUGHTER_ARRIVE_PATH = buildCubicSplinePath([
   [DAUGHTER_DOOR_X, DAUGHTER_DOOR_Z],
-  [-2.0, 101.5],
-  [1.2, 100.6],
-  [2.3, 99.3],
+  [-2.0, 101.65],
+  [1.35, 100.9],
   [DAUGHTER_STAND_X, DAUGHTER_STAND_Z],
 ]);
 const DAUGHTER_MAT_PATH = buildCubicSplinePath([
@@ -559,9 +575,8 @@ const DAUGHTER_PACK_PATH = buildCubicSplinePath([
 ]);
 const DAUGHTER_DEPART_PATH = buildCubicSplinePath([
   [DAUGHTER_STAND_X, DAUGHTER_STAND_Z],
-  [2.3, 99.5],
-  [1.2, 100.6],
-  [-2.0, 101.7],
+  [1.35, 100.9],
+  [-2.0, 101.75],
   [DAUGHTER_DOOR_X - 0.35, DAUGHTER_DOOR_Z],
 ]);
 
@@ -579,17 +594,16 @@ function getMotherSeatPaths(c0x: number, c0z: number): {
     cachedChairKey = key;
     cachedMotherSeatPath = buildCubicSplinePath([
       [MOTHER_BASKET_STAND_X, MOTHER_BASKET_STAND_Z],
-      [2.9, 98.7],
-      [1.6, 97.9],
-      [0.65, 96.8],
+      [2.9, 98.8],
+      [2.05, 98.25],
+      [1.34, 97.35],
       [c0x, c0z],
     ]);
     cachedMotherCleanPath = buildCubicSplinePath([
       [c0x, c0z],
-      [1.12, 97.15],
-      [0.85, 97.48],
-      [1.55, 98.25],
-      [2.9, 99.1],
+      [1.34, 97.35],
+      [2.05, 98.25],
+      [2.95, 98.9],
       [MOTHER_CLEAN_STAND_X, MOTHER_CLEAN_STAND_Z],
     ]);
   }
@@ -598,9 +612,8 @@ function getMotherSeatPaths(c0x: number, c0z: number): {
 
 const MOTHER_DEPART_PATH = buildCubicSplinePath([
   [MOTHER_CLEAN_STAND_X, MOTHER_CLEAN_STAND_Z],
-  [3.0, 99.8],
-  [0.2, 100.9],
-  [-3.0, 101.4],
+  [2.3, 100.3],
+  [-1.9, 101.4],
   [MOTHER_DOOR_X - 0.35, MOTHER_DOOR_Z],
 ]);
 
@@ -612,6 +625,8 @@ interface GaitResult {
   pose: HumanPoseMode;
   reach: number;
   stridePhase: number;
+  speedMps: number;
+  gaitBlend: number;
   carryProp: boolean;
 }
 
@@ -636,7 +651,7 @@ function blendLookDuringLeg(
 }
 
 function evaluateFather(t: number, story: CinematicStoryState): GaitResult {
-  const STRIDE_PER_M = 2.1;
+  const RAD_PER_M = ADULT_RAD_PER_M;
   const coolerYaw = yawTo(FATHER_COOLER_STAND_X, FATHER_COOLER_STAND_Z, COOLER_X, COOLER_Z);
   const grillYaw = yawTo(
     FATHER_BBQ_STAND_X,
@@ -647,101 +662,110 @@ function evaluateFather(t: number, story: CinematicStoryState): GaitResult {
   const gateExitYaw = FATHER_ARRIVE_PATH.startYaw;
   const gateBoardYaw = yawTo(FATHER_GATE_X, FATHER_GATE_Z, -8.8, FATHER_GATE_Z);
 
-  let phase = 0;
+  let walkRad = 0;
+  let speedMps = 0;
   let x = FATHER_GATE_X;
   let z = FATHER_GATE_Z;
   let yaw = gateExitYaw;
-  let pose: HumanPoseMode = 'carry_walk';
+  let pose: HumanPoseMode = 'idle_watch';
   let reach = 0;
   let dockBlend = 0;
+  let isWalking = false;
 
-  if (t < 35.0 || story.setupStageT <= 0) {
-    phase += Math.max(0, t - 34.4) * 0.2;
+  if (t < 34.6 || story.setupStageT <= 0) {
     pose = 'idle_watch';
-  } else if (t < 43.2) {
-    const rawU = (t - 35.0) / 8.2;
+  } else if (t < 44.2) {
+    const legDur = 9.6;
+    const rawU = (t - 34.6) / legDur;
     const s = FATHER_ARRIVE_PATH.evalAt(easeTrapezoid(rawU, 0.14));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, gateExitYaw, coolerYaw);
-    phase += 0.12 + s.arcMeters * STRIDE_PER_M;
+    walkRad += s.arcMeters * RAD_PER_M;
+    speedMps = (FATHER_ARRIVE_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'carry_walk';
-  } else if (t < 44.8) {
-    const legA = FATHER_ARRIVE_PATH.totalArc * STRIDE_PER_M;
-    const localT = t - 43.2;
+    isWalking = true;
+  } else if (t < 45.2) {
+    const localT = t - 44.2;
     x = FATHER_COOLER_STAND_X;
     z = FATHER_COOLER_STAND_Z;
     yaw = coolerYaw;
     pose = 'cleanup_reach';
-    reach = 0.25 + 0.55 * Math.sin(clamp01(localT / 1.4) * Math.PI);
-    phase += 0.12 + legA + localT;
-  } else if (t < 47.0) {
-    const legA = FATHER_ARRIVE_PATH.totalArc * STRIDE_PER_M + 1.6;
-    const rawU = (t - 44.8) / 2.2;
+    reach = 0.25 + 0.55 * Math.sin(clamp01(localT / 1.0) * Math.PI);
+  } else if (t < 46.7) {
+    const prevArc = FATHER_ARRIVE_PATH.totalArc * RAD_PER_M;
+    const legDur = 1.5;
+    const rawU = (t - 45.2) / legDur;
     const u = easeTrapezoid(rawU, 0.2);
     const s = FATHER_BBQ_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     dockBlend = u;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, coolerYaw, grillYaw);
-    phase += 0.12 + legA + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (FATHER_BBQ_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.2);
     pose = rawU < 0.94 ? 'walk' : 'tend_bbq';
-  } else if (t < 60.5) {
-    const legB =
-      (FATHER_ARRIVE_PATH.totalArc + FATHER_BBQ_PATH.totalArc) * STRIDE_PER_M + 1.6;
+    isWalking = rawU < 0.94;
+  } else if (t < 61.0) {
     x = FATHER_BBQ_STAND_X;
     z = FATHER_BBQ_STAND_Z;
     dockBlend = 1;
     yaw = grillYaw;
     pose = 'tend_bbq';
-    phase += 0.12 + legB + (t - 47.0);
-  } else if (t < 62.0) {
-    const legB =
-      (FATHER_ARRIVE_PATH.totalArc + FATHER_BBQ_PATH.totalArc) * STRIDE_PER_M + 1.6 + 13.5;
-    const rawU = (t - 60.5) / 1.5;
+  } else if (t < 62.3) {
+    const prevArc = (FATHER_ARRIVE_PATH.totalArc + FATHER_BBQ_PATH.totalArc) * RAD_PER_M;
+    const legDur = 1.3;
+    const rawU = (t - 61.0) / legDur;
     const u = easeTrapezoid(rawU, 0.2);
     const s = FATHER_CLEAN_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     dockBlend = 1 - u;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, grillYaw, coolerYaw);
-    phase += 0.12 + legB + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (FATHER_CLEAN_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.2);
     pose = 'walk';
-  } else if (t < 69.1) {
-    const legC =
-      (FATHER_ARRIVE_PATH.totalArc +
-        FATHER_BBQ_PATH.totalArc +
-        FATHER_CLEAN_PATH.totalArc) *
-        STRIDE_PER_M +
-      15.1;
-    const localT = t - 62.0;
+    isWalking = true;
+  } else if (t < 64.7) {
+    const localT = t - 62.3;
     x = FATHER_COOLER_STAND_X;
     z = FATHER_COOLER_STAND_Z;
     yaw = coolerYaw;
     pose = 'cleanup_reach';
-    reach = 0.35 + 0.45 * Math.sin(clamp01(localT / 7.1) * Math.PI);
-    phase += 0.12 + legC + localT;
+    reach = 0.35 + 0.45 * Math.sin(clamp01(localT / 2.4) * Math.PI);
   } else {
-    const legC =
-      (FATHER_ARRIVE_PATH.totalArc +
-        FATHER_BBQ_PATH.totalArc +
-        FATHER_CLEAN_PATH.totalArc) *
-        STRIDE_PER_M +
-      22.2;
-    const rawU = (t - 69.1) / 5.2;
-    const u = easeTrapezoid(rawU, 0.12);
+    const prevArc =
+      (FATHER_ARRIVE_PATH.totalArc + FATHER_BBQ_PATH.totalArc + FATHER_CLEAN_PATH.totalArc) *
+      RAD_PER_M;
+    const legDur = 9.6;
+    const rawU = (t - 64.7) / legDur;
+    const u = easeTrapezoid(rawU, 0.14);
     const s = FATHER_DEPART_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, coolerYaw, gateBoardYaw);
-    phase += 0.12 + legC + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (FATHER_DEPART_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'carry_walk';
+    isWalking = true;
   }
 
   const [cx, cz] = resolveCampCollisions(x, z, 0.28 * (1 - dockBlend) + 0.02 * dockBlend, false);
   const [lookX, lookZ] = yawToLookPoint(cx, cz, yaw);
-  const carryProp = (t >= 34.4 && t < 43.4) || (t >= 69.5 && t < 73.85);
-  return { x: cx, z: cz, lookX, lookZ, pose, reach, stridePhase: phase, carryProp };
+  const gaitBlend = isWalking ? smooth(speedMps / 0.72) : 0;
+  const carryProp = (t >= 34.4 && t < 44.5) || (t >= 64.6 && t < 74.0);
+  return {
+    x: cx,
+    z: cz,
+    lookX,
+    lookZ,
+    pose,
+    reach,
+    stridePhase: isWalking ? walkRad : t,
+    speedMps: isWalking ? speedMps : 0,
+    gaitBlend,
+    carryProp,
+  };
 }
 
 function evaluateMother(
@@ -749,7 +773,7 @@ function evaluateMother(
   story: CinematicStoryState,
   chair0: [number, number, number]
 ): GaitResult {
-  const STRIDE_PER_M = 2.1;
+  const RAD_PER_M = ADULT_RAD_PER_M;
   const c0x = chair0[0];
   const c0z = chair0[2];
   const { seatPath, cleanPath } = getMotherSeatPaths(c0x, c0z);
@@ -760,96 +784,111 @@ function evaluateMother(
   const cleanBasketYaw = yawTo(MOTHER_CLEAN_STAND_X, MOTHER_CLEAN_STAND_Z, BASKET_X, BASKET_Z);
   const doorBoardYaw = yawTo(MOTHER_DOOR_X, MOTHER_DOOR_Z, -8.8, 103.5);
 
-  let phase = 0.15;
+  let walkRad = 0.2;
+  let speedMps = 0;
   let x = MOTHER_DOOR_X;
   let z = MOTHER_DOOR_Z;
   let yaw = doorExitYaw;
   let pose: HumanPoseMode = 'idle_watch';
   let reach = 0;
   let dockBlend = 0;
+  let isWalking = false;
 
-  if (t < 35.8 || story.setupStageT <= 0) {
-    phase += Math.max(0, t - 34.4) * 0.2;
+  if (t < 34.8 || story.setupStageT <= 0) {
     pose = 'idle_watch';
-  } else if (t < 41.0) {
-    const rawU = (t - 35.8) / 5.2;
+  } else if (t < 42.9) {
+    const legDur = 8.1;
+    const rawU = (t - 34.8) / legDur;
     const s = MOTHER_ARRIVE_PATH.evalAt(easeTrapezoid(rawU, 0.14));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, doorExitYaw, basketYaw);
-    phase += 0.28 + s.arcMeters * STRIDE_PER_M;
+    walkRad += s.arcMeters * RAD_PER_M;
+    speedMps = (MOTHER_ARRIVE_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'carry_walk';
-  } else if (t < 41.6) {
-    const legA = MOTHER_ARRIVE_PATH.totalArc * STRIDE_PER_M;
-    const localT = t - 41.0;
+    isWalking = true;
+  } else if (t < 43.4) {
     x = MOTHER_BASKET_STAND_X;
     z = MOTHER_BASKET_STAND_Z;
     yaw = basketYaw;
     pose = 'cleanup_reach';
     reach = 0.7;
-    phase += 0.28 + legA + localT;
-  } else if (t < 44.0) {
-    const legA = MOTHER_ARRIVE_PATH.totalArc * STRIDE_PER_M + 0.6;
-    const rawU = (t - 41.6) / 2.4;
+  } else if (t < 46.8) {
+    const prevArc = MOTHER_ARRIVE_PATH.totalArc * RAD_PER_M;
+    const legDur = 3.4;
+    const rawU = (t - 43.4) / legDur;
     const u = easeTrapezoid(rawU, 0.18);
     const s = seatPath.evalAt(u);
     x = s.x;
     z = s.z;
     dockBlend = smooth(clamp01((u - 0.65) / 0.35));
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, basketYaw, tableYaw);
-    phase += 0.28 + legA + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (seatPath.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.18);
     pose = rawU < 0.96 ? 'walk' : 'eat_sit';
-  } else if (t < 64.8) {
-    const legB = (MOTHER_ARRIVE_PATH.totalArc + seatPath.totalArc) * STRIDE_PER_M + 0.6;
+    isWalking = rawU < 0.96;
+  } else if (t < 62.2) {
     x = c0x;
     z = c0z;
     dockBlend = 1;
     yaw = tableYaw;
     pose = 'eat_sit';
-    phase += 0.28 + legB + (t - 44.0);
-  } else if (t < 68.0) {
-    const legB = (MOTHER_ARRIVE_PATH.totalArc + seatPath.totalArc) * STRIDE_PER_M + 21.4;
-    const rawU = (t - 64.8) / 3.2;
+  } else if (t < 65.6) {
+    const prevArc = (MOTHER_ARRIVE_PATH.totalArc + seatPath.totalArc) * RAD_PER_M;
+    const legDur = 3.4;
+    const rawU = (t - 62.2) / legDur;
     const u = easeTrapezoid(rawU, 0.18);
     const s = cleanPath.evalAt(u);
     x = s.x;
     z = s.z;
     dockBlend = smooth(clamp01(1 - u / 0.35));
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, tableYaw, cleanBasketYaw);
-    phase += 0.28 + legB + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (cleanPath.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.18);
     pose = 'walk';
-  } else if (t < 69.5) {
-    const legC =
-      (MOTHER_ARRIVE_PATH.totalArc + seatPath.totalArc + cleanPath.totalArc) * STRIDE_PER_M +
-      21.4;
+    isWalking = true;
+  } else if (t < 66.2) {
     x = MOTHER_CLEAN_STAND_X;
     z = MOTHER_CLEAN_STAND_Z;
     yaw = cleanBasketYaw;
     pose = 'cleanup_reach';
     reach = 0.72;
-    phase += 0.28 + legC + (t - 68.0);
   } else {
-    const legC =
-      (MOTHER_ARRIVE_PATH.totalArc + seatPath.totalArc + cleanPath.totalArc) * STRIDE_PER_M +
-      22.9;
-    const rawU = (t - 69.5) / 4.7;
-    const u = easeTrapezoid(rawU, 0.12);
+    const prevArc =
+      (MOTHER_ARRIVE_PATH.totalArc + seatPath.totalArc + cleanPath.totalArc) * RAD_PER_M;
+    const legDur = 8.1;
+    const rawU = (t - 66.2) / legDur;
+    const u = easeTrapezoid(rawU, 0.14);
     const s = MOTHER_DEPART_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, cleanBasketYaw, doorBoardYaw);
-    phase += 0.28 + legC + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (MOTHER_DEPART_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'carry_walk';
+    isWalking = true;
   }
 
   const [cx, cz] = resolveCampCollisions(x, z, 0.28 * (1 - dockBlend), dockBlend > 0.15);
   const [lookX, lookZ] = yawToLookPoint(cx, cz, yaw);
-  const carryProp = (t >= 34.4 && t < 41.3) || (t >= 69.6 && t < 73.85);
-  return { x: cx, z: cz, lookX, lookZ, pose, reach, stridePhase: phase, carryProp };
+  const gaitBlend = isWalking ? smooth(speedMps / 0.72) : 0;
+  const carryProp = (t >= 34.4 && t < 43.1) || (t >= 66.1 && t < 74.0);
+  return {
+    x: cx,
+    z: cz,
+    lookX,
+    lookZ,
+    pose,
+    reach,
+    stridePhase: isWalking ? walkRad : t,
+    speedMps: isWalking ? speedMps : 0,
+    gaitBlend,
+    carryProp,
+  };
 }
 
 function evaluateSon(t: number, story: CinematicStoryState): GaitResult {
-  const STRIDE_PER_M = 2.1;
+  const RAD_PER_M = CHILD_RAD_PER_M;
   const doorExitYaw = SON_ARRIVE_PATH.startYaw;
   const packYaw = yawTo(SON_DROP_X, SON_DROP_Z, SON_PACK_X, SON_PACK_Z);
   const pondYaw = yawTo(SON_SHORE_X, SON_SHORE_Z, POND_EXCLUSION.x, POND_EXCLUSION.z);
@@ -862,247 +901,259 @@ function evaluateSon(t: number, story: CinematicStoryState): GaitResult {
   const matYaw = yawTo(SON_EAT_X, SON_EAT_Z, MAT_X, MAT_Z - 0.15);
   const doorBoardYaw = yawTo(SON_DOOR_X, SON_DOOR_Z, -8.8, 103.5);
 
-  let phase = 0.25;
+  let walkRad = 0.4;
+  let speedMps = 0;
   let x = SON_DOOR_X;
   let z = SON_DOOR_Z;
   let yaw = doorExitYaw;
   let pose: HumanPoseMode = 'idle_watch';
   let reach = 0;
   let dockBlend = 0;
+  let isWalking = false;
 
-  if (t < 37.6 || story.setupStageT <= 0) {
-    phase += Math.max(0, t - 34.4) * 0.2;
+  if (t < 35.3 || story.setupStageT <= 0) {
     pose = 'idle_watch';
-  } else if (t < 43.8) {
-    const rawU = (t - 37.6) / 6.2;
+  } else if (t < 44.7) {
+    const legDur = 9.4;
+    const rawU = (t - 35.3) / legDur;
     const s = SON_ARRIVE_PATH.evalAt(easeTrapezoid(rawU, 0.14));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, doorExitYaw, packYaw);
-    phase += 0.64 + s.arcMeters * STRIDE_PER_M;
+    walkRad += s.arcMeters * RAD_PER_M;
+    speedMps = (SON_ARRIVE_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'walk';
-  } else if (t < 45.2) {
-    const legA = SON_ARRIVE_PATH.totalArc * STRIDE_PER_M;
+    isWalking = true;
+  } else if (t < 45.6) {
     x = SON_DROP_X;
     z = SON_DROP_Z;
     yaw = packYaw;
     pose = 'cleanup_reach';
     reach = 0.58;
-    phase += 0.64 + legA + (t - 43.8);
-  } else if (t < 47.4) {
-    const legA = SON_ARRIVE_PATH.totalArc * STRIDE_PER_M + 1.4;
-    const rawU = (t - 45.2) / 2.2;
+  } else if (t < 48.2) {
+    const prevArc = SON_ARRIVE_PATH.totalArc * RAD_PER_M;
+    const legDur = 2.6;
+    const rawU = (t - 45.6) / legDur;
     const s = SON_SHORE_PATH.evalAt(easeTrapezoid(rawU, 0.18));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, packYaw, pondYaw);
-    phase += 0.64 + legA + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (SON_SHORE_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.18);
     pose = 'walk';
-  } else if (t < 50.2) {
-    const legB = (SON_ARRIVE_PATH.totalArc + SON_SHORE_PATH.totalArc) * STRIDE_PER_M + 1.4;
+    isWalking = true;
+  } else if (t < 50.6) {
     x = SON_SHORE_X;
     z = SON_SHORE_Z;
     yaw = pondYaw;
     pose = 'inspect';
-    phase += 0.64 + legB + (t - 47.4);
-  } else if (t < 53.2) {
-    const legB = (SON_ARRIVE_PATH.totalArc + SON_SHORE_PATH.totalArc) * STRIDE_PER_M + 4.2;
-    const rawU = (t - 50.2) / 3.0;
+  } else if (t < 54.8) {
+    const prevArc = (SON_ARRIVE_PATH.totalArc + SON_SHORE_PATH.totalArc) * RAD_PER_M;
+    const legDur = 4.2;
+    const rawU = (t - 50.6) / legDur;
     const s = SON_WATCH_PATH.evalAt(easeTrapezoid(rawU, 0.16));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, pondYaw, campfireYaw);
-    phase += 0.64 + legB + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (SON_WATCH_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.16);
     pose = 'walk';
-  } else if (t < 55.8) {
-    const legC =
-      (SON_ARRIVE_PATH.totalArc + SON_SHORE_PATH.totalArc + SON_WATCH_PATH.totalArc) *
-        STRIDE_PER_M +
-      4.2;
+    isWalking = true;
+  } else if (t < 56.2) {
     x = SON_WATCH_X;
     z = SON_WATCH_Z;
     yaw = campfireYaw;
     pose = 'idle_watch';
-    phase += 0.64 + legC + (t - 53.2);
-  } else if (t < 57.8) {
-    const legC =
-      (SON_ARRIVE_PATH.totalArc + SON_SHORE_PATH.totalArc + SON_WATCH_PATH.totalArc) *
-        STRIDE_PER_M +
-      6.8;
-    const rawU = (t - 55.8) / 2.0;
+  } else if (t < 58.6) {
+    const prevArc =
+      (SON_ARRIVE_PATH.totalArc + SON_SHORE_PATH.totalArc + SON_WATCH_PATH.totalArc) * RAD_PER_M;
+    const legDur = 2.4;
+    const rawU = (t - 56.2) / legDur;
     const u = easeTrapezoid(rawU, 0.2);
     const s = SON_EAT_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     dockBlend = smooth(clamp01((u - 0.5) / 0.5));
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, campfireYaw, matYaw);
-    phase += 0.64 + legC + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (SON_EAT_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.2);
     pose = rawU < 0.96 ? 'walk' : 'eat_sit_mat';
-  } else if (t < 60.8) {
-    const legD =
-      (SON_ARRIVE_PATH.totalArc +
-        SON_SHORE_PATH.totalArc +
-        SON_WATCH_PATH.totalArc +
-        SON_EAT_PATH.totalArc) *
-        STRIDE_PER_M +
-      6.8;
+    isWalking = rawU < 0.96;
+  } else if (t < 61.2) {
     x = SON_EAT_X;
     z = SON_EAT_Z;
     dockBlend = 1;
     yaw = matYaw;
     pose = 'eat_sit_mat';
-    phase += 0.64 + legD + (t - 57.8);
-  } else if (t < 62.8) {
-    const legD =
+  } else if (t < 62.6) {
+    const prevArc =
       (SON_ARRIVE_PATH.totalArc +
         SON_SHORE_PATH.totalArc +
         SON_WATCH_PATH.totalArc +
         SON_EAT_PATH.totalArc) *
-        STRIDE_PER_M +
-      9.8;
-    const rawU = (t - 60.8) / 2.0;
+      RAD_PER_M;
+    const legDur = 1.4;
+    const rawU = (t - 61.2) / legDur;
     const u = easeTrapezoid(rawU, 0.2);
     const s = SON_PACK_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     dockBlend = smooth(clamp01(1 - u / 0.5));
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, matYaw, packYaw);
-    phase += 0.64 + legD + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (SON_PACK_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.2);
     pose = 'walk';
-  } else if (t < 69.5) {
-    const legE =
-      (SON_ARRIVE_PATH.totalArc +
-        SON_SHORE_PATH.totalArc +
-        SON_WATCH_PATH.totalArc +
-        SON_EAT_PATH.totalArc +
-        SON_PACK_PATH.totalArc) *
-        STRIDE_PER_M +
-      9.8;
+    isWalking = true;
+  } else if (t < 64.6) {
     x = SON_DROP_X;
     z = SON_DROP_Z;
     yaw = packYaw;
     pose = 'cleanup_reach';
     reach = 0.78;
-    phase += 0.64 + legE + (t - 62.8);
   } else {
-    const legE =
+    const prevArc =
       (SON_ARRIVE_PATH.totalArc +
         SON_SHORE_PATH.totalArc +
         SON_WATCH_PATH.totalArc +
         SON_EAT_PATH.totalArc +
         SON_PACK_PATH.totalArc) *
-        STRIDE_PER_M +
-      16.5;
-    const rawU = (t - 69.5) / 4.7;
-    const u = easeTrapezoid(rawU, 0.12);
+      RAD_PER_M;
+    const legDur = 9.7;
+    const rawU = (t - 64.6) / legDur;
+    const u = easeTrapezoid(rawU, 0.14);
     const s = SON_DEPART_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, packYaw, doorBoardYaw);
-    phase += 0.64 + legE + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (SON_DEPART_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'walk';
+    isWalking = true;
   }
 
   const [cx, cz] = resolveCampCollisions(x, z, 0.28 * (1 - dockBlend) + 0.05 * dockBlend, false);
   const [lookX, lookZ] = yawToLookPoint(cx, cz, yaw);
-  const carryProp = (t >= 34.4 && t < 44.3) || (t >= 69.6 && t < 73.85);
-  return { x: cx, z: cz, lookX, lookZ, pose, reach, stridePhase: phase, carryProp };
+  const gaitBlend = isWalking ? smooth(speedMps / 0.65) : 0;
+  const carryProp = (t >= 34.4 && t < 44.9) || (t >= 64.5 && t < 74.0);
+  return {
+    x: cx,
+    z: cz,
+    lookX,
+    lookZ,
+    pose,
+    reach,
+    stridePhase: isWalking ? walkRad : t,
+    speedMps: isWalking ? speedMps : 0,
+    gaitBlend,
+    carryProp,
+  };
 }
 
 function evaluateDaughter(t: number, story: CinematicStoryState): GaitResult {
-  const STRIDE_PER_M = 2.1;
+  const RAD_PER_M = CHILD_RAD_PER_M;
   const doorExitYaw = DAUGHTER_ARRIVE_PATH.startYaw;
   const packYaw = yawTo(DAUGHTER_STAND_X, DAUGHTER_STAND_Z, DAUGHTER_PACK_X, DAUGHTER_PACK_Z);
   const matYaw = yawTo(DAUGHTER_MAT_X, DAUGHTER_MAT_Z, MAT_X, MAT_Z - 0.2);
   const doorBoardYaw = yawTo(DAUGHTER_DOOR_X, DAUGHTER_DOOR_Z, -8.8, 103.5);
 
-  let phase = 0.35;
+  let walkRad = 0.6;
+  let speedMps = 0;
   let x = DAUGHTER_DOOR_X;
   let z = DAUGHTER_DOOR_Z;
   let yaw = doorExitYaw;
   let pose: HumanPoseMode = 'idle_watch';
   let reach = 0;
+  let isWalking = false;
 
-  if (t < 39.2 || story.setupStageT <= 0) {
-    phase += Math.max(0, t - 34.4) * 0.2;
+  if (t < 36.2 || story.setupStageT <= 0) {
     pose = 'idle_watch';
-  } else if (t < 43.8) {
-    const rawU = (t - 39.2) / 4.6;
+  } else if (t < 43.9) {
+    const legDur = 7.7;
+    const rawU = (t - 36.2) / legDur;
     const s = DAUGHTER_ARRIVE_PATH.evalAt(easeTrapezoid(rawU, 0.14));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, doorExitYaw, packYaw);
-    phase += 0.96 + s.arcMeters * STRIDE_PER_M;
+    walkRad += s.arcMeters * RAD_PER_M;
+    speedMps = (DAUGHTER_ARRIVE_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'walk';
-  } else if (t < 44.2) {
-    const legA = DAUGHTER_ARRIVE_PATH.totalArc * STRIDE_PER_M;
+    isWalking = true;
+  } else if (t < 44.4) {
     x = DAUGHTER_STAND_X;
     z = DAUGHTER_STAND_Z;
     yaw = packYaw;
     pose = 'cleanup_reach';
     reach = 0.62;
-    phase += 0.96 + legA + (t - 43.8);
-  } else if (t < 45.8) {
-    const legA = DAUGHTER_ARRIVE_PATH.totalArc * STRIDE_PER_M + 0.4;
-    const rawU = (t - 44.2) / 1.6;
+  } else if (t < 46.4) {
+    const prevArc = DAUGHTER_ARRIVE_PATH.totalArc * RAD_PER_M;
+    const legDur = 2.0;
+    const rawU = (t - 44.4) / legDur;
     const s = DAUGHTER_MAT_PATH.evalAt(easeTrapezoid(rawU, 0.18));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, packYaw, matYaw);
-    phase += 0.96 + legA + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (DAUGHTER_MAT_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.18);
     pose = rawU < 0.96 ? 'walk' : 'eat_sit_mat';
+    isWalking = rawU < 0.96;
   } else if (t < 61.6) {
-    const legB =
-      (DAUGHTER_ARRIVE_PATH.totalArc + DAUGHTER_MAT_PATH.totalArc) * STRIDE_PER_M + 0.4;
     x = DAUGHTER_MAT_X;
     z = DAUGHTER_MAT_Z;
     yaw = matYaw;
     pose = 'eat_sit_mat';
-    phase += 0.96 + legB + (t - 45.8);
-  } else if (t < 64.0) {
-    const legB =
-      (DAUGHTER_ARRIVE_PATH.totalArc + DAUGHTER_MAT_PATH.totalArc) * STRIDE_PER_M + 16.2;
-    const rawU = (t - 61.6) / 2.4;
+  } else if (t < 63.8) {
+    const prevArc = (DAUGHTER_ARRIVE_PATH.totalArc + DAUGHTER_MAT_PATH.totalArc) * RAD_PER_M;
+    const legDur = 2.2;
+    const rawU = (t - 61.6) / legDur;
     const s = DAUGHTER_PACK_PATH.evalAt(easeTrapezoid(rawU, 0.18));
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, matYaw, packYaw);
-    phase += 0.96 + legB + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (DAUGHTER_PACK_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.18);
     pose = 'walk';
-  } else if (t < 69.0) {
-    const legC =
-      (DAUGHTER_ARRIVE_PATH.totalArc +
-        DAUGHTER_MAT_PATH.totalArc +
-        DAUGHTER_PACK_PATH.totalArc) *
-        STRIDE_PER_M +
-      16.2;
+    isWalking = true;
+  } else if (t < 66.2) {
     x = DAUGHTER_STAND_X;
     z = DAUGHTER_STAND_Z;
     yaw = packYaw;
     pose = 'cleanup_reach';
     reach = 0.74;
-    phase += 0.96 + legC + (t - 64.0);
   } else {
-    const legC =
+    const prevArc =
       (DAUGHTER_ARRIVE_PATH.totalArc +
         DAUGHTER_MAT_PATH.totalArc +
         DAUGHTER_PACK_PATH.totalArc) *
-        STRIDE_PER_M +
-      21.2;
-    const rawU = (t - 69.0) / 5.2;
-    const u = easeTrapezoid(rawU, 0.12);
+      RAD_PER_M;
+    const legDur = 8.1;
+    const rawU = (t - 66.2) / legDur;
+    const u = easeTrapezoid(rawU, 0.14);
     const s = DAUGHTER_DEPART_PATH.evalAt(u);
     x = s.x;
     z = s.z;
     yaw = blendLookDuringLeg(rawU, s.tangentYaw, packYaw, doorBoardYaw);
-    phase += 0.96 + legC + s.arcMeters * STRIDE_PER_M;
+    walkRad += prevArc + s.arcMeters * RAD_PER_M;
+    speedMps = (DAUGHTER_DEPART_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.14);
     pose = 'walk';
+    isWalking = true;
   }
 
   const [cx, cz] = resolveCampCollisions(x, z, 0.28, false);
   const [lookX, lookZ] = yawToLookPoint(cx, cz, yaw);
-  const carryProp = (t >= 34.4 && t < 43.9) || (t >= 69.6 && t < 73.85);
-  return { x: cx, z: cz, lookX, lookZ, pose, reach, stridePhase: phase, carryProp };
+  const gaitBlend = isWalking ? smooth(speedMps / 0.65) : 0;
+  const carryProp = (t >= 34.4 && t < 44.1) || (t >= 66.1 && t < 74.0);
+  return {
+    x: cx,
+    z: cz,
+    lookX,
+    lookZ,
+    pose,
+    reach,
+    stridePhase: isWalking ? walkRad : t,
+    speedMps: isWalking ? speedMps : 0,
+    gaitBlend,
+    carryProp,
+  };
 }
 
 export function evaluateFamilyNavigation(

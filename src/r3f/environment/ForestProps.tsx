@@ -479,7 +479,7 @@ function populateInstancedMesh(
   count: number
 ): void {
   if (!mesh || count <= 0) return;
-  if (!mesh.instanceColor) {
+  if (!mesh.instanceColor || mesh.instanceColor.count !== count) {
     mesh.instanceColor = new InstancedBufferAttribute(
       new Float32Array(count * 3).fill(1),
       3
@@ -545,41 +545,57 @@ const ForestPropsInner: React.FC = () => {
   useEffect(() => {
     const rockMesh = rockRef.current;
     if (rockMesh && layout.rockCount > 0) {
-      if (!rockMesh.instanceColor) {
-        rockMesh.instanceColor = new InstancedBufferAttribute(
-          new Float32Array(layout.rockCount * 3).fill(1),
-          3
-        );
-      }
-      (rockMesh.instanceMatrix.array as Float32Array).set(layout.rockMatrices);
-      (rockMesh.instanceColor.array as Float32Array).set(layout.rockTints);
-      rockMesh.instanceMatrix.needsUpdate = true;
-      rockMesh.instanceColor.needsUpdate = true;
+      populateInstancedMesh(
+        rockMesh,
+        layout.rockMatrices,
+        layout.rockTints,
+        layout.rockCount
+      );
+      rockMesh.count = Math.floor(
+        layout.rockCount * PRESET_FRACTIONS[useSimulationStore.getState().qualityPreset]
+      );
     }
 
     const logMesh = logRef.current;
     if (logMesh && layout.logCount > 0) {
-      if (!logMesh.instanceColor) {
-        logMesh.instanceColor = new InstancedBufferAttribute(
-          new Float32Array(layout.logCount * 3).fill(1),
-          3
-        );
-      }
-      (logMesh.instanceMatrix.array as Float32Array).set(layout.logMatrices);
-      (logMesh.instanceColor.array as Float32Array).set(layout.logTints);
-      logMesh.instanceMatrix.needsUpdate = true;
-      logMesh.instanceColor.needsUpdate = true;
+      populateInstancedMesh(
+        logMesh,
+        layout.logMatrices,
+        layout.logTints,
+        layout.logCount
+      );
+      logMesh.count = Math.floor(
+        layout.logCount * PRESET_FRACTIONS[useSimulationStore.getState().qualityPreset]
+      );
     }
   }, [layout]);
 
   // Slice visible instance count cleanly with quality preset without regenerating geometry
   useEffect(() => {
     const fraction = PRESET_FRACTIONS[qualityPreset];
-    if (rockRef.current) {
-      rockRef.current.count = Math.floor(layout.rockCount * fraction);
+    const rockMesh = rockRef.current;
+    if (rockMesh && layout.rockCount > 0) {
+      if (!rockMesh.instanceColor) {
+        populateInstancedMesh(
+          rockMesh,
+          layout.rockMatrices,
+          layout.rockTints,
+          layout.rockCount
+        );
+      }
+      rockMesh.count = Math.floor(layout.rockCount * fraction);
     }
-    if (logRef.current) {
-      logRef.current.count = Math.floor(layout.logCount * fraction);
+    const logMesh = logRef.current;
+    if (logMesh && layout.logCount > 0) {
+      if (!logMesh.instanceColor) {
+        populateInstancedMesh(
+          logMesh,
+          layout.logMatrices,
+          layout.logTints,
+          layout.logCount
+        );
+      }
+      logMesh.count = Math.floor(layout.logCount * fraction);
     }
   }, [qualityPreset, layout]);
 
@@ -1130,14 +1146,16 @@ const ForestPropsInner: React.FC = () => {
     <group ref={groupRef} visible={false} name="forest-props">
       <instancedMesh
         ref={rockRef}
-        args={[propGeoms.rockBoulder, rockMaterial, Math.max(1, layout.rockCount)]}
+        args={[propGeoms.rockBoulder, undefined, Math.max(1, layout.rockCount)]}
+        material={rockMaterial}
         castShadow={castPropShadow}
         receiveShadow={qualityPreset !== 'low'}
         frustumCulled={false}
       />
       <instancedMesh
         ref={logRef}
-        args={[propGeoms.fallenLog, logMaterial, Math.max(1, layout.logCount)]}
+        args={[propGeoms.fallenLog, undefined, Math.max(1, layout.logCount)]}
+        material={logMaterial}
         castShadow={castPropShadow}
         receiveShadow={qualityPreset !== 'low'}
         frustumCulled={false}
@@ -1158,34 +1176,39 @@ const ForestPropsInner: React.FC = () => {
         />
         <instancedMesh
           ref={lakeBoulderRef}
-          args={[lakeData.boulderGeo, lakeData.boulderMat, lakeData.boulderCount]}
+          args={[lakeData.boulderGeo, undefined, lakeData.boulderCount]}
+          material={lakeData.boulderMat}
           castShadow={castPropShadow}
           receiveShadow={qualityPreset !== 'low'}
           frustumCulled={false}
         />
         <instancedMesh
           ref={lakeCobbleRef}
-          args={[lakeData.cobbleGeo, lakeData.cobbleMat, lakeData.cobbleCount]}
+          args={[lakeData.cobbleGeo, undefined, lakeData.cobbleCount]}
+          material={lakeData.cobbleMat}
           receiveShadow={qualityPreset !== 'low'}
           frustumCulled={false}
         />
         <instancedMesh
           ref={lakeReedRef}
-          args={[lakeData.reedGeo, lakeData.reedMat, lakeData.reedCount]}
+          args={[lakeData.reedGeo, undefined, lakeData.reedCount]}
+          material={lakeData.reedMat}
           castShadow={castPropShadow}
           receiveShadow={qualityPreset !== 'low'}
           frustumCulled={false}
         />
         <instancedMesh
           ref={lakeCattailRef}
-          args={[lakeData.cattailGeo, lakeData.cattailMat, lakeData.cattailCount]}
+          args={[lakeData.cattailGeo, undefined, lakeData.cattailCount]}
+          material={lakeData.cattailMat}
           castShadow={castPropShadow}
           receiveShadow={qualityPreset !== 'low'}
           frustumCulled={false}
         />
         <instancedMesh
           ref={lakeLilyRef}
-          args={[lakeData.lilyGeo, lakeData.lilyMat, lakeData.lilyCount]}
+          args={[lakeData.lilyGeo, undefined, lakeData.lilyCount]}
+          material={lakeData.lilyMat}
           receiveShadow={qualityPreset !== 'low'}
           frustumCulled={false}
         />
