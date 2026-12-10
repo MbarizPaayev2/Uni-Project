@@ -24,7 +24,7 @@ import {
   useCinematicStore,
 } from '@/store/cinematicStore';
 import { useForestInitStore } from '@/store/forestInitStore';
-import { compileObjectAsync } from '@/r3f/environment/asyncShaderCompile';
+import { compileObjectAsync, warmDrawBelowGround } from '@/r3f/environment/asyncShaderCompile';
 import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
 import { scenePointLights } from '@/r3f/environment/ScenePointLightRig';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
@@ -463,6 +463,34 @@ export const CinematicDirector: React.FC = () => {
         disposeHierarchy(fleet.heli.root);
         if (station) disposeHierarchy(station.root);
         return;
+      }
+
+      // Pre-upload each hidden model's GPU data one at a time (a couple of
+      // frames each, drawn under the terrain) so its first on-screen frame
+      // later in the film does not freeze the animation.
+      const warmList: Object3D[] = [
+        roster.father.root,
+        roster.mother.root,
+        roster.son.root,
+        roster.daughter.root,
+        ...roster.firefighters.map((f) => f.root),
+        fleet.suv.root,
+        fleet.truck1.root,
+        fleet.truck2.root,
+        fleet.heli.root,
+        ...hoseMeshes.slice(0, 1),
+      ];
+      for (const obj of warmList) {
+        if (cancelled) break;
+        const hoseParent = obj.parent;
+        if (hoseParent) hoseParent.remove(obj);
+        await warmDrawBelowGround(
+          obj,
+          group,
+          camera,
+          sampleTerrainHeight(camera.position.x, camera.position.z)
+        );
+        if (hoseParent) hoseParent.add(obj);
       }
 
       // Keep off-act models hidden on mount so GPU never draws them during Act 1
