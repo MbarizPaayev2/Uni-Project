@@ -17,6 +17,8 @@ import type {
 // ─── Grid Constants (Canonical: 100×100 = 2km×2km) ─────────────
 export const GRID_SIZE = 100;
 
+let cinematicSyncSeq = 0;
+
 // ─── Default Values ───────────────────────────────────────────
 const DEFAULT_PARAMS: SimulationParams = {
   windSpeed: 16,
@@ -84,6 +86,9 @@ interface SimulationStore extends SimulationState {
   lastChanged: CellDiff[];
   workerStatus: WorkerStatus;
   workerError: string | null;
+  workerGeneration: number;
+  workerRetryCount: number;
+  pendingCinematicSync: { tSec: number; nonce: number } | null;
 
   // Interactive 3D Ignition & Response Tool Queues
   ignitionMode: boolean;
@@ -121,11 +126,14 @@ interface SimulationStore extends SimulationState {
     origins: Array<{ col: number; row: number; radiusCells?: number }>;
     initialFirebreaks?: Array<{ col: number; row: number }>;
     autoStart?: boolean;
+    tickRate?: number;
   }) => void;
   requestCameraFocus: (
     position: [number, number, number],
     target: [number, number, number]
   ) => void;
+  requestCinematicFireSync: (tSec: number) => void;
+  clearPendingCinematicSync: () => void;
 
   // Lifecycle
   startSimulation: () => void;
@@ -154,8 +162,10 @@ interface SimulationStore extends SimulationState {
   ) => void;
   clearFireOrigins: () => void;
 
-  // Worker status
+  // Worker status & recovery
   setWorkerStatus: (status: WorkerStatus, error?: string | null) => void;
+  attemptWorkerRecovery: () => boolean;
+  retryWorker: () => void;
 
   // Quality & performance
   setQualityPreset: (preset: QualityPreset) => void;
@@ -181,6 +191,9 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
   lastChanged: [],
   workerStatus: 'idle',
   workerError: null,
+  workerGeneration: 0,
+  workerRetryCount: 0,
+  pendingCinematicSync: null,
 
   ignitionMode: false,
   ignitionNonce: 0,
@@ -288,9 +301,13 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
     origins,
     initialFirebreaks = [],
     autoStart = true,
+    tickRate = 500,
   }) => {
     fireRuntimeState.reset();
     const mappedOrigins = origins.map((o) => ({ x: o.col, y: o.row }));
+    const clampedTickRate = Number.isFinite(tickRate)
+      ? Math.max(125, Math.min(2000, tickRate))
+      : 500;
     set((state) => ({
       grid: {
         cells: Array.from({ length: GRID_SIZE }, () =>
@@ -305,13 +322,15 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
       metrics: EMPTY_METRICS,
       pendingIgnitions: [],
       pendingToolOps: [],
+      pendingCinematicSync: null,
       ignitionMode: false,
       isRunning: autoStart,
       isPaused: false,
       tickCount: 0,
-      tickRate: 500,
+      tickRate: clampedTickRate,
       hasStarted: autoStart,
       disclaimerAcknowledged: true,
+      workerRetryCount: 0,
       lifecycleStatus: state.workerStatus === 'error' ? 'error' : autoStart ? 'running' : 'idle',
       runEpoch: state.runEpoch + 1,
     }));
@@ -326,8 +345,25 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
       },
     })),
 
+  requestCinematicFireSync: (tSec) =>
+    set(() => {
+      cinematicSyncSeq += 1;
+      return {
+        pendingCinematicSync: {
+          tSec,
+          nonce: cinematicSyncSeq,
+        },
+      };
+    }),
+
+  clearPendingCinematicSync: () => set({ pendingCinematicSync: null }),
+
   // Lifecycle
-  startSimulation: () =>
+  startSimulation: () => {
+    const current = get();
+    if (current.metrics.isCompleted || current.lifecycleStatus === 'completed') {
+      current.resetSimulation(false);
+    }
     set((state) => {
       const hasOrigins = state.grid.fireOrigins.length > 0;
       const fallbackOrigins = hasOrigins
@@ -353,7 +389,8 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
         hasStarted: true,
         lifecycleStatus: state.workerStatus === 'error' ? 'error' : 'running',
       };
-    }),
+    });
+  },
 
   pauseSimulation: () =>
     set((state) =>
@@ -384,22 +421,39 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
 
   resetSimulation: (restoreDefaults = false) => {
     fireRuntimeState.reset();
-    set((state) => ({
-      grid: createEmptyGrid(),
-      params: restoreDefaults ? { ...DEFAULT_PARAMS } : state.params,
-      lastChanged: [],
-      metrics: EMPTY_METRICS,
-      pendingIgnitions: [],
-      pendingToolOps: [],
-      initialFirebreaks: [],
-      ignitionMode: false,
-      isRunning: false,
-      isPaused: false,
-      tickCount: 0,
-      hasStarted: false,
-      lifecycleStatus: state.workerStatus === 'error' ? 'error' : 'idle',
-      runEpoch: state.runEpoch + 1,
-    }));
+    set((state) => {
+      const needsWorkerRestart = state.workerStatus === 'error';
+      return {
+        grid: createEmptyGrid(),
+        params: restoreDefaults ? { ...DEFAULT_PARAMS } : state.params,
+        lastChanged: [],
+        metrics: { ...EMPTY_METRICS },
+        pendingIgnitions: [],
+        pendingToolOps: [],
+        pendingCinematicSync: null,
+        initialFirebreaks: [],
+        ignitionMode: false,
+        isRunning: false,
+        isPaused: false,
+        tickCount: 0,
+        tickRate: 500,
+        hasStarted: false,
+        lastEffectSummary: {
+          seq: 0,
+          suppressedCells: 0,
+          extinguishedCells: 0,
+          firebreakCellsPlaced: 0,
+        },
+        workerRetryCount: 0,
+        workerError: null,
+        workerStatus: needsWorkerRestart ? 'idle' : state.workerStatus,
+        workerGeneration: needsWorkerRestart
+          ? state.workerGeneration + 1
+          : state.workerGeneration,
+        lifecycleStatus: needsWorkerRestart ? 'initializing' : 'idle',
+        runEpoch: state.runEpoch + 1,
+      };
+    });
   },
 
   acknowledgeDisclaimer: () => set({ disclaimerAcknowledged: true }),
@@ -560,6 +614,35 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
           : workerStatus === 'ready' && state.lifecycleStatus === 'initializing'
           ? 'idle'
           : state.lifecycleStatus,
+    })),
+
+  attemptWorkerRecovery: () => {
+    const state = get();
+    if (state.workerRetryCount >= 2) {
+      return false;
+    }
+    set((cur) => ({
+      workerRetryCount: cur.workerRetryCount + 1,
+      workerGeneration: cur.workerGeneration + 1,
+      workerStatus: 'idle',
+      workerError: null,
+    }));
+    return true;
+  },
+
+  retryWorker: () =>
+    set((state) => ({
+      workerRetryCount: 0,
+      workerGeneration: state.workerGeneration + 1,
+      workerStatus: 'idle',
+      workerError: null,
+      lifecycleStatus: state.metrics.isCompleted
+        ? 'completed'
+        : state.isRunning
+        ? state.isPaused
+          ? 'paused'
+          : 'running'
+        : 'idle',
     })),
 
   setQualityPreset: (preset) => set({ qualityPreset: preset }),

@@ -17,12 +17,14 @@ import {
   DoubleSide,
   ExtrudeGeometry,
   Group,
+  Material,
   Mesh,
   MeshStandardMaterial,
   Object3D,
   PlaneGeometry,
   RepeatWrapping,
   Shape,
+  Texture,
   Vector3,
 } from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -139,6 +141,88 @@ export function buildDirtRoadGeometry(terrainSegs = 180): BufferGeometry {
   return geom;
 }
 
+interface TrackedCampDisposables {
+  geometries: Set<BufferGeometry>;
+  materials: Set<Material>;
+  textures: Set<Texture>;
+}
+
+/**
+ * Disposes overwritten per-instance cloned/procedural materials after replacing
+ * `mesh.material`, provided they are no longer referenced anywhere inside `root`.
+ * Safe with `loadCinematicGLTF` cache because `cloneIsolatedGLTF` clones materials
+ * per mesh and `Material.dispose()` leaves shared GLTF textures intact.
+ */
+function disposeReplacedMeshMaterials(
+  root: Object3D,
+  prevMaterial: Material | Material[] | undefined,
+  nextMaterial: Material
+): void {
+  if (!prevMaterial) return;
+  const prevList = Array.isArray(prevMaterial) ? prevMaterial : [prevMaterial];
+
+  const retained = new Set<Material>();
+  root.traverse((obj) => {
+    const m = obj as Mesh;
+    if (!m.isMesh || !m.material) return;
+    if (Array.isArray(m.material)) {
+      for (const mat of m.material) retained.add(mat);
+    } else {
+      retained.add(m.material);
+    }
+  });
+
+  const disposed = new Set<Material>();
+  for (const prev of prevList) {
+    if (
+      prev !== nextMaterial &&
+      !disposed.has(prev) &&
+      !retained.has(prev) &&
+      !prev.userData?.__sharedGltfMaterial
+    ) {
+      disposed.add(prev);
+      prev.dispose();
+    }
+  }
+}
+
+export function disposeCampSiteAssembly(camp: CampSiteAssembly): void {
+  camp.root.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (mesh.geometry && !mesh.geometry.userData?.__sharedGltfGeometry) {
+      mesh.geometry.dispose();
+    }
+    if (mesh.material) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (mat && !mat.userData?.__sharedGltfMaterial) {
+          mat.dispose();
+        }
+      }
+    }
+  });
+
+  const tracker = camp.root.userData.__trackedDisposables as TrackedCampDisposables | undefined;
+  if (tracker) {
+    for (const geo of tracker.geometries) {
+      if (!geo.userData?.__sharedGltfGeometry) geo.dispose();
+    }
+    for (const mat of tracker.materials) {
+      if (!mat.userData?.__sharedGltfMaterial) mat.dispose();
+    }
+    for (const tex of tracker.textures) {
+      tex.dispose();
+    }
+    tracker.geometries.clear();
+    tracker.materials.clear();
+    tracker.textures.clear();
+  }
+
+  camp.blanketTex.dispose();
+  camp.bbqCoalMat.dispose();
+  camp.dryGrassMat.dispose();
+}
+
 export interface CollectiblePropItem {
   group: Group;
   restPos: Vector3;
@@ -178,6 +262,25 @@ export async function buildCampSiteAssembly(
 ): Promise<CampSiteAssembly> {
   const root = new Group();
   root.name = 'cinematic-campsite-props';
+
+  const tracker: TrackedCampDisposables = {
+    geometries: new Set<BufferGeometry>(),
+    materials: new Set<Material>(),
+    textures: new Set<Texture>(),
+  };
+  root.userData.__trackedDisposables = tracker;
+  const trackGeo = <T extends BufferGeometry>(geo: T): T => {
+    tracker.geometries.add(geo);
+    return geo;
+  };
+  const trackMat = <T extends Material>(mat: T): T => {
+    tracker.materials.add(mat);
+    return mat;
+  };
+  const trackTex = <T extends Texture>(tex: T): T => {
+    tracker.textures.add(tex);
+    return tex;
+  };
 
   const [
     tableGltf,
@@ -219,7 +322,14 @@ export async function buildCampSiteAssembly(
     loadCinematicGLTF('/models/bonfire.glb'),
   ]);
 
-  const woodMat = new MeshStandardMaterial({ color: '#78502d', roughness: 0.85 });
+  // Lazy fallback wood material — only allocated if GLTF table or chair fails to load
+  let woodMat: MeshStandardMaterial | null = null;
+  const getWoodMat = (): MeshStandardMaterial => {
+    if (!woodMat) {
+      woodMat = trackMat(new MeshStandardMaterial({ color: '#78502d', roughness: 0.85 }));
+    }
+    return woodMat;
+  };
 
   // ── 1. A-Frame Timber Picnic Table + 2 Navy Folding Camping Chairs ──────
   const tableX = picnicCenterX - 1.35;
@@ -234,7 +344,8 @@ export async function buildCampSiteAssembly(
     normalizePropToWidth(tObj, 1.85);
     tableGroup.add(tObj);
   } else {
-    const topMesh = new Mesh(new CylinderGeometry(0.68, 0.68, 0.06, 16), woodMat);
+    const topGeo = trackGeo(new CylinderGeometry(0.68, 0.68, 0.06, 16));
+    const topMesh = new Mesh(topGeo, getWoodMat());
     topMesh.position.y = 0.72;
     topMesh.castShadow = true;
     tableGroup.add(topMesh);
@@ -262,7 +373,8 @@ export async function buildCampSiteAssembly(
       normalizePropToHeight(cObj, 0.88);
       cg.add(cObj);
     } else {
-      const seat = new Mesh(new CylinderGeometry(0.24, 0.24, 0.44, 12), woodMat);
+      const seatGeo = trackGeo(new CylinderGeometry(0.24, 0.24, 0.44, 12));
+      const seat = new Mesh(seatGeo, getWoodMat());
       seat.position.y = 0.22;
       cg.add(seat);
     }
@@ -274,8 +386,8 @@ export async function buildCampSiteAssembly(
   const matX = picnicCenterX + 0.72;
   const matZ = picnicCenterZ + 0.95;
   const matY = sampleTerrainHeight(matX, matZ);
-  const blanketTex = createCheckeredBlanketTexture();
-  const blanketGeo = new PlaneGeometry(2.35, 1.85, 10, 8);
+  const blanketTex = trackTex(createCheckeredBlanketTexture());
+  const blanketGeo = trackGeo(new PlaneGeometry(2.35, 1.85, 10, 8));
   blanketGeo.rotateX(-Math.PI / 2);
   const bPos = blanketGeo.getAttribute('position') as BufferAttribute;
   for (let i = 0; i < bPos.count; i++) {
@@ -285,11 +397,13 @@ export async function buildCampSiteAssembly(
     bPos.setY(i, wy + 0.045 + Math.sin(lx * 2.5) * 0.01);
   }
   blanketGeo.computeVertexNormals();
-  const blanketMat = new MeshStandardMaterial({
-    map: blanketTex,
-    roughness: 0.9,
-    side: DoubleSide,
-  });
+  const blanketMat = trackMat(
+    new MeshStandardMaterial({
+      map: blanketTex,
+      roughness: 0.9,
+      side: DoubleSide,
+    })
+  );
   const blanketMesh = new Mesh(blanketGeo, blanketMat);
   blanketMesh.position.set(matX, matY, matZ);
   blanketMesh.receiveShadow = true;
@@ -314,12 +428,14 @@ export async function buildCampSiteAssembly(
   const grillGroup = new Group();
   grillGroup.position.set(grillX, grillY, grillZ);
 
-  const bbqCoalMat = new MeshStandardMaterial({
-    color: '#451205',
-    emissive: '#ff5500',
-    emissiveIntensity: 1.4,
-    roughness: 0.9,
-  });
+  const bbqCoalMat = trackMat(
+    new MeshStandardMaterial({
+      color: '#451205',
+      emissive: '#ff5500',
+      emissiveIntensity: 1.4,
+      roughness: 0.9,
+    })
+  );
 
   let bbqLidPivot: Object3D | null = null;
   let meatGroup = new Group();
@@ -337,11 +453,14 @@ export async function buildCampSiteAssembly(
     }
     const foundCoal = gObj.getObjectByName('BBQ_Coal') as Mesh | undefined;
     if (foundCoal && foundCoal.isMesh) {
+      const prevCoalMat = foundCoal.material;
       foundCoal.material = bbqCoalMat;
+      disposeReplacedMeshMaterials(gObj, prevCoalMat, bbqCoalMat);
     }
     grillGroup.add(gObj);
   } else {
-    const coalBed = new Mesh(new CylinderGeometry(0.32, 0.24, 0.07, 14), bbqCoalMat);
+    const coalBedGeo = trackGeo(new CylinderGeometry(0.32, 0.24, 0.07, 14));
+    const coalBed = new Mesh(coalBedGeo, bbqCoalMat);
     coalBed.position.y = 0.69;
     grillGroup.add(coalBed);
     grillGroup.add(meatGroup);
@@ -350,14 +469,15 @@ export async function buildCampSiteAssembly(
 
   // ── 4. Stone-Ringed Campfire Pit (Dark fire-blackened stones + flush charcoal ash bed) ─
   const cfY = sampleTerrainHeight(campfireX, campfireZ);
-  const stoneMat = new MeshStandardMaterial({ color: '#484c48', roughness: 0.94, metalness: 0.05 });
-  const ashMat = new MeshStandardMaterial({ color: '#1c1815', roughness: 0.98 });
+  const stoneMat = trackMat(new MeshStandardMaterial({ color: '#484c48', roughness: 0.94, metalness: 0.05 }));
+  const ashMat = trackMat(new MeshStandardMaterial({ color: '#1c1815', roughness: 0.98 }));
 
-  const ashPan = new Mesh(new CylinderGeometry(0.56, 0.64, 0.04, 16), ashMat);
+  const ashPanGeo = trackGeo(new CylinderGeometry(0.56, 0.64, 0.04, 16));
+  const ashPan = new Mesh(ashPanGeo, ashMat);
   ashPan.position.set(campfireX, cfY + 0.015, campfireZ);
   root.add(ashPan);
 
-  const fireStoneGeo = new DodecahedronGeometry(0.15, 1);
+  const fireStoneGeo = trackGeo(new DodecahedronGeometry(0.15, 1));
   const fsPos = fireStoneGeo.attributes.position;
   for (let vi = 0; vi < fsPos.count; vi++) {
     const vx = fsPos.getX(vi);
@@ -550,15 +670,19 @@ export async function buildCampSiteAssembly(
 
   // ── 7. Dry Golden Meadow Grass, Tinder Twigs & Wildflowers [EMBER_LANDING_POS] ─
   const dryGrassGroup = new Group();
-  const dryGrassMat = new MeshStandardMaterial({
-    color: '#8a783d',
-    roughness: 0.94,
-    side: DoubleSide,
-  });
-  const twigMat = new MeshStandardMaterial({
-    color: '#5c4630',
-    roughness: 0.96,
-  });
+  const dryGrassMat = trackMat(
+    new MeshStandardMaterial({
+      color: '#8a783d',
+      roughness: 0.94,
+      side: DoubleSide,
+    })
+  );
+  const twigMat = trackMat(
+    new MeshStandardMaterial({
+      color: '#5c4630',
+      roughness: 0.96,
+    })
+  );
 
   const bladeShape = new Shape();
   bladeShape.moveTo(-0.022, 0);
@@ -566,8 +690,8 @@ export async function buildCampSiteAssembly(
   bladeShape.quadraticCurveTo(0.026, 0.12, 0.055, 0.24);
   bladeShape.quadraticCurveTo(0.015, 0.15, -0.008, 0.08);
   bladeShape.closePath();
-  const bladeGeo = new ExtrudeGeometry(bladeShape, { depth: 0.005, bevelEnabled: false });
-  const twigGeo = new CylinderGeometry(0.009, 0.005, 0.36, 5);
+  const bladeGeo = trackGeo(new ExtrudeGeometry(bladeShape, { depth: 0.005, bevelEnabled: false }));
+  const twigGeo = trackGeo(new CylinderGeometry(0.009, 0.005, 0.36, 5));
 
   for (let i = 0; i < 42; i++) {
     const a = i * 2.3999;
@@ -599,13 +723,13 @@ export async function buildCampSiteAssembly(
   root.add(dryGrassGroup);
 
   // Multi-blossom wildflower tufts around the sunlit glade & pond edge (no single lollipop spheres)
-  const flowerStemMat = new MeshStandardMaterial({ color: '#3b6b33', roughness: 0.88 });
-  const petalColors = ['#c084fc', '#fde047', '#f9a8d4', '#e0f2fe'].map(
-    (c) => new MeshStandardMaterial({ color: c, roughness: 0.72 })
+  const flowerStemMat = trackMat(new MeshStandardMaterial({ color: '#3b6b33', roughness: 0.88 }));
+  const petalColors = ['#c084fc', '#fde047', '#f9a8d4', '#e0f2fe'].map((c) =>
+    trackMat(new MeshStandardMaterial({ color: c, roughness: 0.72 }))
   );
-  const stemGeo = new CylinderGeometry(0.006, 0.008, 0.22, 5);
-  const petalGeo = new CylinderGeometry(0.022, 0.008, 0.012, 5);
-  const leafGeo = new ConeGeometry(0.024, 0.09, 4);
+  const stemGeo = trackGeo(new CylinderGeometry(0.006, 0.008, 0.22, 5));
+  const petalGeo = trackGeo(new CylinderGeometry(0.022, 0.008, 0.012, 5));
+  const leafGeo = trackGeo(new ConeGeometry(0.024, 0.09, 4));
   for (let i = 0; i < 22; i++) {
     const ang = i * 1.9 + 0.4;
     const dist = 5.4 + (i % 5) * 1.15;

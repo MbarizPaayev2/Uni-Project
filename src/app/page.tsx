@@ -1,8 +1,12 @@
 'use client';
 
 import React, { Suspense, useState, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import type { SectionId } from '@/types';
-import { SceneCanvas } from '@/r3f/SceneCanvas';
+const SceneCanvas = dynamic(
+  () => import('@/r3f/SceneCanvas').then((m) => m.SceneCanvas),
+  { ssr: false }
+);
 import { Navigation } from '@/components/layout/Navigation';
 import { LandingSection } from '@/components/sections/LandingSection';
 import { SectionAIntro } from '@/components/sections/SectionAIntro';

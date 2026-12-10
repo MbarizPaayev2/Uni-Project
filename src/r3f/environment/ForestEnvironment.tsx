@@ -16,6 +16,7 @@ import { disposeTreeArchetypeGeometries } from './treeGeometries';
 import { disposePropGeometries } from './propGeometries';
 
 let activeCanvasMountCount = 0;
+let pendingCleanupTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Complete Phase 4 3D Forest Environment Assembly.
@@ -34,11 +35,16 @@ export const ForestEnvironment: React.FC = () => {
   }, [qualityPreset, generationId, initPhase]);
 
   useEffect(() => {
+    if (pendingCleanupTimer !== null) {
+      clearTimeout(pendingCleanupTimer);
+      pendingCleanupTimer = null;
+    }
     activeCanvasMountCount += 1;
     return () => {
       activeCanvasMountCount = Math.max(0, activeCanvasMountCount - 1);
       // Defer cleanup slightly so React 18 Strict Mode synchronous remount reuses cached assets
-      setTimeout(() => {
+      pendingCleanupTimer = setTimeout(() => {
+        pendingCleanupTimer = null;
         if (activeCanvasMountCount === 0) {
           cancelForestPrepWorker();
           disposeForestTextures();
@@ -48,6 +54,7 @@ export const ForestEnvironment: React.FC = () => {
           clearUnderstoryLayoutCache();
           disposeShadowDepthWarmup(gl);
           disposeCachedPMREM(gl);
+          useForestInitStore.getState().resetForTests();
         }
       }, 150);
     };

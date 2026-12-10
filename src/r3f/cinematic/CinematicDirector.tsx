@@ -48,8 +48,20 @@ import {
   loadMountainStation,
   type MountainStationAssembly,
 } from './assets/stationModels';
+import {
+  disposeWildlifeEnsemble,
+  loadWildlifeEnsemble,
+  resetWildlifeMixers,
+  updateWildlifeActorAnim,
+  WILDLIFE_MODEL_URLS,
+  type WildlifeEnsemble,
+} from './assets/wildlifeModels';
 import { evaluateFamilyNavigation } from './characterNavigation';
-import { CinematicAudioEngine } from './cinematicAudio';
+import { evaluateWildlifeSystem } from './wildlifeBehavior';
+import {
+  CinematicAudioEngine,
+  type CinematicAudioMotionCues,
+} from './cinematicAudio';
 import { CinematicEffects } from './CinematicEffects';
 import {
   resetCinematicFireSync,
@@ -98,6 +110,7 @@ interface MountedStageAssets {
   fleet: LoadedVehicleFleet;
   roster: LoadedHumanRoster;
   station: MountainStationAssembly | null;
+  wildlife: WildlifeEnsemble | null;
   hoseMeshes: Mesh[];
   hoseMat: MeshStandardMaterial;
 }
@@ -141,6 +154,20 @@ export const CinematicDirector: React.FC = () => {
   const heliDropCountRef = useRef<number>(0);
   const aftermathExtinguishedRef = useRef<boolean>(false);
   const lastHoseSuppressRef = useRef<number>(0);
+  const prevFfPosRef = useRef<Array<[number, number] | null>>([null, null, null]);
+  const frameTickRef = useRef<number>(0);
+  const scratchWildPos = useMemo(() => new Vector3(), []);
+  const audioCuesRef = useRef<CinematicAudioMotionCues>({
+    suvSpeedMps: 0,
+    truckSpeedMps: 0,
+    familyWalkingCount: 0,
+    crewWalkingCount: 0,
+    picnicHandling: false,
+    heliRotorRPM: 0,
+    birdFlushActive: false,
+    wildlifeFleeIntensity: 0,
+    peacefulWildlifeNearby: false,
+  });
   const dryGrassBaseCol = useMemo(() => new Color('#c29b45'), []);
   const dryGrassScorchCol = useMemo(() => new Color('#633b14'), []);
   const dryGrassCharCol = useMemo(() => new Color('#191512'), []);
@@ -205,7 +232,7 @@ export const CinematicDirector: React.FC = () => {
         new Vector3(-40.0, 0, 198),
         new Vector3(-27.0, 0, 158),
         new Vector3(-18.0, 0, 129),
-        new Vector3(-15.4, 0, 113.5),
+        new Vector3(-13.8, 0, 109.8),
       ]),
     []
   );
@@ -226,6 +253,7 @@ export const CinematicDirector: React.FC = () => {
       '/models/son.glb',
       '/models/daughter.glb',
       '/models/firefighter.glb',
+      ...WILDLIFE_MODEL_URLS,
     ];
     urls.forEach((u) => {
       void loadCinematicGLTF(u);
@@ -351,9 +379,10 @@ export const CinematicDirector: React.FC = () => {
         return;
       }
 
-      const [fleet, station] = await Promise.all([
+      const [fleet, station, wildlife] = await Promise.all([
         loadAllVehicleFleet(),
         loadMountainStation(),
+        loadWildlifeEnsemble(),
       ]);
       if (fleet && !cancelled && group) {
         await compileObjectAsync(gl, fleet.suv.root, camera, scene);
@@ -367,6 +396,21 @@ export const CinematicDirector: React.FC = () => {
         station.root.rotation.y = STATION_YAW_RAD;
         station.root.visible = true;
         await compileObjectAsync(gl, station.root, camera, scene);
+      }
+      if (wildlife && !cancelled && group) {
+        // Staggered representative shader compile (1 per species) avoids startup stalls
+        const reps = [
+          wildlife.stag,
+          wildlife.does[0],
+          wildlife.fox,
+          wildlife.rabbits[0],
+          wildlife.birds[0],
+        ];
+        for (const rep of reps) {
+          if (rep && !cancelled) {
+            await compileObjectAsync(gl, rep.root, camera, scene);
+          }
+        }
       }
       if (cancelled || !group || !fleet) {
         disposeHierarchy(camp.root);
@@ -383,6 +427,7 @@ export const CinematicDirector: React.FC = () => {
           disposeHierarchy(fleet.heli.root);
         }
         if (station) disposeHierarchy(station.root);
+        if (wildlife) disposeWildlifeEnsemble(wildlife);
         return;
       }
 
@@ -462,6 +507,7 @@ export const CinematicDirector: React.FC = () => {
         disposeHierarchy(fleet.truck2.root);
         disposeHierarchy(fleet.heli.root);
         if (station) disposeHierarchy(station.root);
+        if (wildlife) disposeWildlifeEnsemble(wildlife);
         return;
       }
 
@@ -481,6 +527,12 @@ export const CinematicDirector: React.FC = () => {
       group.add(fleet.truck2.root);
       group.add(fleet.heli.root);
       if (station) group.add(station.root);
+      if (wildlife) {
+        wildlife.all.forEach((w) => {
+          w.root.visible = false;
+          group.add(w.root);
+        });
+      }
       group.add(roster.father.root);
       group.add(roster.mother.root);
       group.add(roster.son.root);
@@ -490,7 +542,15 @@ export const CinematicDirector: React.FC = () => {
         group.add(f.root);
       });
 
-      stageRef.current = { camp, fleet, roster, station, hoseMeshes, hoseMat };
+      stageRef.current = {
+        camp,
+        fleet,
+        roster,
+        station,
+        wildlife,
+        hoseMeshes,
+        hoseMat,
+      };
       if (typeof window !== 'undefined') {
         (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = true;
       }
@@ -528,6 +588,7 @@ export const CinematicDirector: React.FC = () => {
           st.roster.son.root,
           st.roster.daughter.root,
           ...st.roster.firefighters.map((f) => f.root),
+          ...(st.wildlife ? st.wildlife.all.map((w) => w.root) : []),
           ...st.hoseMeshes
         );
         disposeHierarchy(st.camp.root);
@@ -537,6 +598,7 @@ export const CinematicDirector: React.FC = () => {
         disposeHierarchy(st.fleet.truck2.root);
         disposeHierarchy(st.fleet.heli.root);
         if (st.station) disposeHierarchy(st.station.root);
+        if (st.wildlife) disposeWildlifeEnsemble(st.wildlife);
         disposeHierarchy(st.roster.father.root);
         disposeHierarchy(st.roster.mother.root);
         disposeHierarchy(st.roster.son.root);
@@ -592,8 +654,12 @@ export const CinematicDirector: React.FC = () => {
     if (jumpDetected) {
       prevCarPosRef.current = null;
       prevTruckPosRef.current = [null, null];
+      prevFfPosRef.current = [null, null, null];
       scrubRealSimulationToTime(t);
       audioRef.current?.resetForSeek(t);
+      if (stageRef.current?.wildlife) {
+        resetWildlifeMixers(stageRef.current.wildlife, t);
+      }
       liveFireStartedRef.current = t >= 105.5;
       heliDropCountRef.current = t >= 166.0 ? 3 : 0;
       aftermathExtinguishedRef.current = t >= 175.8;
@@ -623,20 +689,34 @@ export const CinematicDirector: React.FC = () => {
     camera.position.set(...camPose.pos);
     camera.lookAt(...camPose.target);
 
-    // 2. Drive synchronized state-based audio
-    audioRef.current?.update(
-      t,
-      story,
-      camera.position,
-      heliPosRef.current,
-      isMuted,
-      volume
-    );
+    const frameDt = Math.max(1e-3, Math.min(0.08, delta));
+    frameTickRef.current++;
+    const cues = audioCuesRef.current;
+    cues.suvSpeedMps = 0;
+    cues.truckSpeedMps = 0;
+    cues.familyWalkingCount = 0;
+    cues.crewWalkingCount = 0;
+    cues.picnicHandling = false;
+    cues.heliRotorRPM = 0;
+    cues.birdFlushActive = false;
+    cues.wildlifeFleeIntensity = 0;
+    cues.peacefulWildlifeNearby = false;
 
     const stage = stageRef.current;
-    if (!stage) return;
+    if (!stage) {
+      audioRef.current?.update(
+        t,
+        story,
+        camera.position,
+        heliPosRef.current,
+        isMuted,
+        volume,
+        cues
+      );
+      return;
+    }
 
-    const { camp, fleet, roster, station, hoseMeshes } = stage;
+    const { camp, fleet, roster, station, wildlife, hoseMeshes } = stage;
 
     if (station) {
       station.towerBeaconMat.emissiveIntensity = story.stationDispatchActive
@@ -797,7 +877,14 @@ export const CinematicDirector: React.FC = () => {
         const y = sampleTerrainHeight(n.x, n.z);
         rig.root.position.set(n.x, y, n.z);
         rig.root.lookAt(n.lookX, y, n.lookZ);
-        animateHumanRig(rig, n.pose, n.stridePhase, n.reach);
+        const isWalkingPose = n.pose === 'walk' || n.pose === 'carry_walk';
+        animateHumanRig(rig, n.pose, n.stridePhase, n.reach, n.gaitBlend, isWalkingPose);
+        if (isWalkingPose && n.speedMps > 0.25) {
+          cues.familyWalkingCount = (cues.familyWalkingCount ?? 0) + 1;
+        }
+        if (n.pose === 'cleanup_reach') {
+          cues.picnicHandling = true;
+        }
       };
 
       applyCharacterNav(roster.father, nav.father);
@@ -951,6 +1038,9 @@ export const CinematicDirector: React.FC = () => {
         const dist = p.distanceTo(prevCarPosRef.current);
         if (dist < 4.0) {
           carRollAngleRef.current += (dist / fleet.suv.wheelRadius) * rollSign;
+          if (!jumpDetected && moving) {
+            cues.suvSpeedMps = dist / frameDt;
+          }
         }
       } else {
         prevCarPosRef.current = new Vector3();
@@ -986,6 +1076,7 @@ export const CinematicDirector: React.FC = () => {
     // 7. Aerodynamic Firefighting Helicopter Flight (Mountain Helipad Origin), Spool & Empty-Tank Bucket
     const heliPose = evaluateHelicopterPose(t);
     fleet.heli.root.visible = heliPose.visible;
+    cues.heliRotorRPM = heliPose.visible ? heliPose.rotorRPMScale : 0;
     if (heliPose.visible) {
       const [hx, hy, hz] = heliPose.pos;
       fleet.heli.root.position.set(hx, hy, hz);
@@ -1069,7 +1160,12 @@ export const CinematicDirector: React.FC = () => {
         const prev = prevTruckPosRef.current[idx];
         if (prev) {
           const d = curPos.distanceTo(prev);
-          if (d < 4.0) truckRollAngleRef.current[idx] += d / r;
+          if (d < 4.0) {
+            truckRollAngleRef.current[idx] += d / r;
+            if (idx === 0 && !jumpDetected) {
+              cues.truckSpeedMps = d / frameDt;
+            }
+          }
         } else {
           prevTruckPosRef.current[idx] = new Vector3();
         }
@@ -1109,12 +1205,12 @@ export const CinematicDirector: React.FC = () => {
     const crewStartSpots: Array<[number, number]> = [
       [-10.2, 102.2], // Exits Truck 1
       [-10.8, 104.2], // Exits Truck 1
-      [-13.4, 113.5], // Exits Truck 2
+      [-12.0, 108.4], // Exits Truck 2
     ];
     const crewFinalSpots: Array<[number, number]> = [
-      [-1.0, 93.0],
-      [2.0, 91.8],
-      [5.0, 93.0],
+      [-2.5, 93.8],
+      [-0.2, 94.8],
+      [-4.4, 96.5],
     ];
     const sprayTargets: Array<[number, number]> = [
       [10.5, 80.5],
@@ -1148,40 +1244,61 @@ export const CinematicDirector: React.FC = () => {
 
     roster.firefighters.forEach((ff, idx) => {
       ff.root.visible = crewsVis;
-      if (!crewsVis) return;
+      if (!crewsVis) {
+        prevFfPosRef.current[idx] = null;
+        return;
+      }
 
-      const adv = smooth(story.crewAdvanceT);
-      const insp = smooth(story.crewInspectT);
-      const board = smooth(story.crewBoardT);
+      const advRaw = Math.max(0, Math.min(1, (t - 154.4) / 8.0));
+      const inspRaw = Math.max(0, Math.min(1, (t - 175.6) / 4.2));
+      const boardRaw = Math.max(0, Math.min(1, (t - 180.0) / 8.6));
+      const trap = (u: number, e = 0.14) => {
+        const v = 1 / (1 - e);
+        if (u <= e) {
+          const s = u / e;
+          return v * e * (s * s * s - 0.5 * s * s * s * s);
+        }
+        if (u >= 1 - e) {
+          const s = (1 - u) / e;
+          return 1 - v * e * (s * s * s - 0.5 * s * s * s * s);
+        }
+        return v * (u - 0.5 * e);
+      };
+      const adv = trap(advRaw);
+      const insp = smooth(inspRaw);
+      const board = trap(boardRaw);
       const [startX, startZ] = crewStartSpots[idx];
       const [finalX, finalZ] = crewFinalSpots[idx];
       const [tx, tz] = sprayTargets[idx];
+      const dirLen = Math.max(1, Math.hypot(tx - finalX, tz - finalZ));
+      const inspEndX = finalX + ((tx - finalX) / dirLen) * 1.6;
+      const inspEndZ = finalZ + ((tz - finalZ) / dirLen) * 1.6;
 
       let fx: number;
       let fz: number;
       let lookX: number;
       let lookZ: number;
-      let pose: 'firefighter_advance' | 'firefighter_hose' | 'inspect' | 'walk';
+      let pose: 'firefighter_advance' | 'firefighter_hose' | 'inspect' | 'walk' | 'idle_watch';
 
-      if (board > 0.01) {
-        const inspX = lerp(finalX, tx - 2.0, 0.45);
-        const inspZ = lerp(finalZ, tz + 3.5, 0.45);
-        fx = lerp(inspX, startX, board);
-        fz = lerp(inspZ, startZ, board);
+      if (boardRaw > 0.005) {
+        fx = lerp(inspEndX, startX, board);
+        fz = lerp(inspEndZ, startZ, board);
         lookX = startX;
         lookZ = startZ;
-        pose = 'walk';
+        pose = boardRaw < 0.985 ? 'walk' : 'idle_watch';
       } else {
         const baseX = lerp(startX, finalX, adv);
         const baseZ = lerp(startZ, finalZ, adv);
-        fx = lerp(baseX, tx - 2.0, insp * 0.45);
-        fz = lerp(baseZ, tz + 3.5, insp * 0.45);
+        fx = lerp(baseX, inspEndX, insp);
+        fz = lerp(baseZ, inspEndZ, insp);
         lookX = tx;
         lookZ = tz;
         pose =
-          adv < 0.96
+          advRaw < 0.96
             ? 'firefighter_advance'
-            : insp > 0.12
+            : inspRaw > 0.04 && inspRaw < 0.92
+            ? 'walk'
+            : inspRaw >= 0.92
             ? 'inspect'
             : 'firefighter_hose';
       }
@@ -1189,14 +1306,107 @@ export const CinematicDirector: React.FC = () => {
       const fy = sampleTerrainHeight(fx, fz);
       const ty = sampleTerrainHeight(tx, tz) + 1.8;
 
+      const prevFf = prevFfPosRef.current[idx];
+      let ffSpeedMps = 0;
+      if (prevFf && !jumpDetected) {
+        const stepDist = Math.hypot(fx - prevFf[0], fz - prevFf[1]);
+        if (stepDist < 1.5) ffSpeedMps = stepDist / frameDt;
+      } else if (pose === 'firefighter_advance') {
+        ffSpeedMps = 1.9;
+      } else if (pose === 'walk') {
+        ffSpeedMps = 1.5;
+      }
+      if (!prevFfPosRef.current[idx]) {
+        prevFfPosRef.current[idx] = [fx, fz];
+      } else {
+        prevFfPosRef.current[idx]![0] = fx;
+        prevFfPosRef.current[idx]![1] = fz;
+      }
+
+      const advArcLen = Math.hypot(finalX - startX, finalZ - startZ);
+      const inspArcLen = Math.hypot(inspEndX - finalX, inspEndZ - finalZ);
+      const boardArcLen = Math.hypot(startX - inspEndX, startZ - inspEndZ);
+      const ffWalkRad =
+        idx * 0.55 +
+        adv * advArcLen * ((Math.PI * 2) / 1.72) +
+        insp * inspArcLen * ((Math.PI * 2) / 1.52) +
+        board * boardArcLen * ((Math.PI * 2) / 1.52);
+
+      const isFfMoving = pose === 'firefighter_advance' || pose === 'walk';
+      const ffGaitBlend = isFfMoving ? smooth(ffSpeedMps / 0.75) : 0;
+      if (isFfMoving && ffSpeedMps > 0.25) {
+        cues.crewWalkingCount = (cues.crewWalkingCount ?? 0) + 1;
+      }
+
       ff.root.position.set(fx, fy, fz);
       ff.root.lookAt(lookX, fy, lookZ);
-      animateHumanRig(ff, pose, t + idx * 0.4);
+      animateHumanRig(
+        ff,
+        pose,
+        isFfMoving ? ffWalkRad : t + idx * 0.4,
+        0,
+        ffGaitBlend,
+        isFfMoving
+      );
 
       ff.root.updateMatrixWorld(true);
       (ff.nozzleTipSocket ?? ff.handMountR).getWorldPosition(hoseOriginsRef.current[idx]);
       hoseTargetsRef.current[idx].set(tx, ty, tz);
     });
+
+    // 10. Wildlife Ecosystem with Distance-Based Shadow & Animation LOD
+    const wildlifeState = evaluateWildlifeSystem(t, story);
+    cues.birdFlushActive = wildlifeState.audio.birdFlushActive;
+    cues.wildlifeFleeIntensity = wildlifeState.audio.wildlifeFleeIntensity;
+    cues.peacefulWildlifeNearby = wildlifeState.audio.peacefulBirdsActive;
+
+    if (wildlife) {
+      const tickParity = frameTickRef.current % 2 === 0;
+      for (let i = 0; i < wildlife.all.length; i++) {
+        const actor = wildlife.all[i];
+        const wf = wildlifeState.actors.find((a) => a.id === actor.id);
+        if (!wf || !wf.visible) {
+          actor.root.visible = false;
+          continue;
+        }
+        scratchWildPos.set(wf.x, wf.y, wf.z);
+        const distToCam = scratchWildPos.distanceTo(camera.position);
+        if (distToCam > 95) {
+          actor.root.visible = false;
+          continue;
+        }
+
+        actor.root.visible = true;
+        actor.root.position.set(wf.x, wf.y, wf.z);
+        actor.root.rotation.y = wf.yaw;
+        actor.tiltPivot.rotation.set(wf.pitch, 0, wf.roll);
+
+        const wantShadow = actor.species !== 'forest_bird' && distToCam <= 55;
+        if (wantShadow !== actor.shadowEnabled) {
+          actor.shadowEnabled = wantShadow;
+          for (const m of actor.meshes) {
+            m.castShadow = wantShadow;
+          }
+        }
+
+        if (distToCam <= 55) {
+          updateWildlifeActorAnim(actor, wf.animState, frameDt, wf.animSpeedScale);
+        } else if (tickParity) {
+          updateWildlifeActorAnim(actor, wf.animState, frameDt * 2, wf.animSpeedScale);
+        }
+      }
+    }
+
+    // Synchronize environmental, vehicle, footstep, aviation, wildlife & fire audio with exact frame telemetry
+    audioRef.current?.update(
+      t,
+      story,
+      camera.position,
+      heliPosRef.current,
+      isMuted,
+      volume,
+      cues
+    );
   });
 
   if (status !== 'PLAYING') return null;

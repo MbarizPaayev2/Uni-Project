@@ -410,11 +410,11 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
   const carDepartureT = smoothstep(76.0, 86.0, t);
 
   const openArrive = smoothstep(33.3, 34.6, t) * (1 - smoothstep(43.5, 45.5, t));
-  const openPack = smoothstep(64.5, 66.5, t) * (1 - smoothstep(74.5, 75.7, t));
+  const openPack = smoothstep(63.8, 65.4, t) * (1 - smoothstep(74.5, 75.7, t));
   const suvDoorsOpenT = Math.max(openArrive, openPack);
   const suvTailgateOpenT = Math.max(
     smoothstep(33.3, 34.7, t) * (1 - smoothstep(43.2, 45.2, t)),
-    smoothstep(65.0, 67.0, t) * (1 - smoothstep(74.4, 75.6, t))
+    smoothstep(64.2, 65.8, t) * (1 - smoothstep(74.4, 75.6, t))
   );
 
   const setupStageT = smoothstep(35.0, 45.0, t);
@@ -425,8 +425,8 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
     smoothstep(34.4, 35.1, t) * (1 - smoothstep(73.8, 74.4, t));
 
   const cleanupStageT = smoothstep(60.0, 71.5, t);
-  const blanketFoldT = smoothstep(68.2, 71.2, t);
-  const familyDepartureT = smoothstep(69.5, 74.2, t);
+  const blanketFoldT = smoothstep(67.2, 70.6, t);
+  const familyDepartureT = smoothstep(64.6, 74.2, t);
 
   const windIntensity =
     mixNum(0.18, 0.94, smoothstep(92.0, 108.0, t)) *
@@ -488,11 +488,11 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
 
   const truckArrivalT = smoothstep(144.0, 153.0, t);
   const truckDoorsOpenT =
-    smoothstep(153.2, 155.2, t) * (1 - smoothstep(188.0, 189.8, t));
-  const crewAdvanceT = smoothstep(154.5, 161.0, t);
-  const crewInspectT = smoothstep(176.0, 183.0, t);
-  const crewBoardT = smoothstep(183.5, 187.8, t);
-  const groundCrewsActive = t >= 154.2 && t < 188.0;
+    smoothstep(153.2, 155.2, t) * (1 - smoothstep(188.6, 190.2, t));
+  const crewAdvanceT = smoothstep(154.4, 162.4, t);
+  const crewInspectT = smoothstep(175.6, 179.8, t);
+  const crewBoardT = smoothstep(180.0, 188.6, t);
+  const groundCrewsActive = t >= 154.2 && t < 188.8;
   const hoseStreamLevel =
     t >= 167.5 && t <= 176.0
       ? smoothstep(167.5, 169.0, t) * (1 - smoothstep(174.5, 176.0, t))

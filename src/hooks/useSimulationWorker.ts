@@ -3,7 +3,36 @@
 import { useEffect, useRef } from 'react';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useSimulationStore } from '@/store/simulationStore';
-import type { WorkerInMessage, WorkerOutMessage } from '@/types';
+import type {
+  WorkerInMessage,
+  WorkerOutMessage,
+  WorkerStatus,
+  WorkerSyncCinematicMessage,
+} from '@/types';
+
+export interface SimWorkerDebugHandle {
+  getStatus: () => {
+    workerStatus: WorkerStatus;
+    workerError: string | null;
+    retryCount: number;
+    workerGeneration: number;
+    runEpoch: number;
+    isRunning: boolean;
+    isPaused: boolean;
+  };
+  simulateCrash: (message?: string) => {
+    workerStatus: WorkerStatus;
+    retryCount: number;
+    workerGeneration: number;
+  };
+  retryWorker: () => void;
+}
+
+declare global {
+  interface Window {
+    __SIM_WORKER_DEBUG__?: SimWorkerDebugHandle;
+  }
+}
 
 function isValidWorkerOutMessage(data: unknown): data is WorkerOutMessage {
   if (!data || typeof data !== 'object') return false;
@@ -48,13 +77,65 @@ export function useSimulationWorker() {
   const toolOpNonce = useSimulationStore((s) => s.toolOpNonce);
   const workerStatus = useSimulationStore((s) => s.workerStatus);
   const workerError = useSimulationStore((s) => s.workerError);
+  const workerGeneration = useSimulationStore((s) => s.workerGeneration);
+  const pendingCinematicSync = useSimulationStore((s) => s.pendingCinematicSync);
 
   const nextRequestId = () => {
     requestIdRef.current += 1;
     return requestIdRef.current;
   };
 
-  // Mount & terminate Worker once
+  const triggerWorkerFailure = (reason: string) => {
+    inFlightTickRef.current = false;
+    const store = useSimulationStore.getState();
+    if (store.workerStatus === 'error') {
+      return;
+    }
+    const recovered = store.attemptWorkerRecovery();
+    if (!recovered) {
+      store.setWorkerStatus('error', reason);
+      store.pauseSimulation();
+    }
+  };
+
+  // Expose safe client-side debug & QA crash simulation handle
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const debugHandle: SimWorkerDebugHandle = {
+      getStatus: () => {
+        const s = useSimulationStore.getState();
+        return {
+          workerStatus: s.workerStatus,
+          workerError: s.workerError,
+          retryCount: s.workerRetryCount,
+          workerGeneration: s.workerGeneration,
+          runEpoch: s.runEpoch,
+          isRunning: s.isRunning,
+          isPaused: s.isPaused,
+        };
+      },
+      simulateCrash: (message = 'Simulated worker crash (QA debug)') => {
+        triggerWorkerFailure(message);
+        const s = useSimulationStore.getState();
+        return {
+          workerStatus: s.workerStatus,
+          retryCount: s.workerRetryCount,
+          workerGeneration: s.workerGeneration,
+        };
+      },
+      retryWorker: () => {
+        useSimulationStore.getState().retryWorker();
+      },
+    };
+    window.__SIM_WORKER_DEBUG__ = debugHandle;
+    return () => {
+      if (window.__SIM_WORKER_DEBUG__ === debugHandle) {
+        delete window.__SIM_WORKER_DEBUG__;
+      }
+    };
+  }, []);
+
+  // Mount & terminate Worker (recreated cleanly on workerGeneration recovery/retry)
   useEffect(() => {
     if (typeof window === 'undefined' || typeof Worker === 'undefined') {
       useSimulationStore
@@ -63,6 +144,7 @@ export function useSimulationWorker() {
       return;
     }
 
+    let disposed = false;
     const worker = new Worker(
       new URL('../workers/simulation.worker.ts', import.meta.url)
     );
@@ -89,6 +171,7 @@ export function useSimulationWorker() {
     worker.postMessage(initPayload);
 
     const handleMessage = (event: MessageEvent<unknown>) => {
+      if (disposed) return;
       const msg = event.data;
       if (!isValidWorkerOutMessage(msg)) {
         inFlightTickRef.current = false;
@@ -107,13 +190,14 @@ export function useSimulationWorker() {
       }
 
       if (msg.type === 'WORKER_ERROR') {
-        store.setWorkerStatus('error', msg.message);
-        store.pauseSimulation();
+        disposed = true;
+        triggerWorkerFailure(msg.message);
         return;
       }
 
-      // Discard late tick payloads if paused or stopped while in flight
-      if (wasTick && (!store.isRunning || store.isPaused)) {
+      // Discard late tick payloads only when simulation stopped/reset;
+      // apply current-epoch in-flight ticks while paused so no cell updates are lost.
+      if (wasTick && !store.isRunning) {
         return;
       }
 
@@ -130,20 +214,17 @@ export function useSimulationWorker() {
     };
 
     const handleError = (event: ErrorEvent) => {
-      inFlightTickRef.current = false;
-      const store = useSimulationStore.getState();
-      store.setWorkerStatus(
-        'error',
+      if (disposed) return;
+      disposed = true;
+      triggerWorkerFailure(
         event.message || 'Simulation worker runtime failure.'
       );
-      store.pauseSimulation();
     };
 
     const handleMessageError = () => {
-      inFlightTickRef.current = false;
-      const store = useSimulationStore.getState();
-      store.setWorkerStatus('error', 'Failed to deserialize worker message.');
-      store.pauseSimulation();
+      if (disposed) return;
+      disposed = true;
+      triggerWorkerFailure('Failed to deserialize worker message.');
     };
 
     worker.addEventListener('message', handleMessage);
@@ -151,6 +232,7 @@ export function useSimulationWorker() {
     worker.addEventListener('messageerror', handleMessageError);
 
     return () => {
+      disposed = true;
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
@@ -165,7 +247,7 @@ export function useSimulationWorker() {
       fireRuntimeState.reset();
       useSimulationStore.getState().setWorkerStatus('idle', null);
     };
-  }, []);
+  }, [workerGeneration]);
 
   // Reset worker cleanly when runEpoch advances
   useEffect(() => {
@@ -244,6 +326,36 @@ export function useSimulationWorker() {
     }
   }, [ignitionNonce]);
 
+  // Flush pending cinematic seek/catch-up sync requests to the worker
+  useEffect(() => {
+    if (!pendingCinematicSync) return;
+    const worker = workerRef.current;
+    if (!worker || workerStatus === 'error') return;
+
+    const state = useSimulationStore.getState();
+    const pending = state.pendingCinematicSync;
+    if (!pending) return;
+
+    state.clearPendingCinematicSync();
+
+    const msg: WorkerSyncCinematicMessage = {
+      type: 'SYNC_CINEMATIC',
+      requestId: nextRequestId(),
+      epoch: state.runEpoch,
+      payload: {
+        tSec: pending.tSec,
+      },
+    };
+
+    try {
+      worker.postMessage(msg);
+    } catch (err) {
+      triggerWorkerFailure(
+        err instanceof Error ? err.message : 'Failed to post cinematic sync.'
+      );
+    }
+  }, [pendingCinematicSync, workerGeneration, workerStatus]);
+
   // Manage simulation tick interval
   useEffect(() => {
     if (intervalRef.current) {
@@ -286,13 +398,10 @@ export function useSimulationWorker() {
       try {
         worker.postMessage(payload);
       } catch (err) {
-        inFlightTickRef.current = false;
         tickRequestIdsRef.current.delete(reqId);
-        state.setWorkerStatus(
-          'error',
+        triggerWorkerFailure(
           err instanceof Error ? err.message : 'Failed to post worker tick.'
         );
-        state.pauseSimulation();
       }
     };
 
@@ -309,7 +418,7 @@ export function useSimulationWorker() {
         intervalRef.current = null;
       }
     };
-  }, [isRunning, isPaused, tickRate]);
+  }, [isRunning, isPaused, tickRate, workerGeneration]);
 
   return { workerStatus, workerError };
 }

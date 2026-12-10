@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import type { PointLight } from 'three';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
@@ -17,10 +17,13 @@ const MAX_LIGHTS = 8;
 
 export const FireLightingSystem: React.FC = () => {
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
+  const activePoolSize = LIGHT_POOL_SIZE[qualityPreset];
   const { camera } = useThree();
 
   const lightRefs = useRef<Array<PointLight | null>>(Array(MAX_LIGHTS).fill(null));
   const simTimeRef = useRef(0);
+  const topIndices = useMemo(() => new Int32Array(MAX_LIGHTS), []);
+  const topScores = useMemo(() => new Float64Array(MAX_LIGHTS), []);
   const lightSlotState = useMemo(
     () =>
       Array.from({ length: MAX_LIGHTS }, () => ({
@@ -33,6 +36,12 @@ export const FireLightingSystem: React.FC = () => {
     []
   );
 
+  useEffect(() => {
+    for (let i = activePoolSize; i < MAX_LIGHTS; i++) {
+      lightSlotState[i].intensity = 0;
+    }
+  }, [activePoolSize, lightSlotState]);
+
   useFrame((_, delta) => {
     const store = useSimulationStore.getState();
     const dt = Math.min(0.06, delta);
@@ -40,31 +49,52 @@ export const FireLightingSystem: React.FC = () => {
       simTimeRef.current += dt;
     }
 
-    const activeMax = LIGHT_POOL_SIZE[qualityPreset];
+    const activeMax = activePoolSize;
     const clusters = fireRuntimeState.clusters;
+    const camX = camera.position.x;
+    const camZ = camera.position.z;
 
-    // Prioritize top active clusters factoring intensity, cluster area, and camera proximity
-    const scored = clusters.map((c) => {
-      const dx = c.worldX - camera.position.x;
-      const dz = c.worldZ - camera.position.z;
+    // Select top-K active clusters in place (zero per-frame heap allocations)
+    let selectedCount = 0;
+    for (let cIdx = 0; cIdx < clusters.length; cIdx++) {
+      const c = clusters[cIdx];
+      const dx = c.worldX - camX;
+      const dz = c.worldZ - camZ;
       const distSq = dx * dx + dz * dz;
       const proximity = 1 / (1 + distSq * 0.000018);
-      return {
-        cluster: c,
-        score: c.intensity * (1 + Math.sqrt(c.cellCount) * 0.45) * proximity,
-      };
-    });
-    scored.sort((a, b) => b.score - a.score);
+      const score = c.intensity * (1 + Math.sqrt(c.cellCount) * 0.45) * proximity;
+
+      if (selectedCount < activeMax) {
+        let pos = selectedCount;
+        while (pos > 0 && topScores[pos - 1] < score) {
+          topScores[pos] = topScores[pos - 1];
+          topIndices[pos] = topIndices[pos - 1];
+          pos--;
+        }
+        topScores[pos] = score;
+        topIndices[pos] = cIdx;
+        selectedCount++;
+      } else if (activeMax > 0 && score > topScores[activeMax - 1]) {
+        let pos = activeMax - 1;
+        while (pos > 0 && topScores[pos - 1] < score) {
+          topScores[pos] = topScores[pos - 1];
+          topIndices[pos] = topIndices[pos - 1];
+          pos--;
+        }
+        topScores[pos] = score;
+        topIndices[pos] = cIdx;
+      }
+    }
 
     const smoothStep = Math.min(1, dt * 4.5);
 
-    for (let i = 0; i < MAX_LIGHTS; i++) {
+    for (let i = 0; i < activeMax; i++) {
       const light = lightRefs.current[i];
       if (!light) continue;
 
       const slot = lightSlotState[i];
-      if (i < activeMax && i < scored.length) {
-        const cl = scored[i].cluster;
+      if (i < selectedCount) {
+        const cl = clusters[topIndices[i]];
         const flicker =
           0.86 +
           Math.sin(simTimeRef.current * 8.4 + cl.id * 1.9) * 0.09 +
@@ -104,7 +134,7 @@ export const FireLightingSystem: React.FC = () => {
 
   return (
     <group name="phase5-fire-lights">
-      {Array.from({ length: MAX_LIGHTS }, (_, idx) => (
+      {Array.from({ length: activePoolSize }, (_, idx) => (
         <pointLight
           key={idx}
           ref={(el) => {

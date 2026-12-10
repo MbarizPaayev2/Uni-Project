@@ -230,19 +230,15 @@ export const CinematicIntroOverlay: React.FC = () => {
           <div className="px-4 sm:px-8 pb-2 flex justify-center">
             <div
               data-testid="cinematic-narration-caption"
-              className={`max-w-2xl rounded-2xl px-5 py-3 text-center backdrop-blur-md shadow-hud-panel border transition-all duration-300 ${
-                activeCue.speaker === 'dispatcher'
-                  ? 'bg-[rgba(18,16,8,0.84)] border-amber-400/55'
-                  : 'bg-[rgba(7,16,10,0.80)] border-forest-500/55'
-              }`}
+              className="max-w-2xl rounded-2xl px-5 py-3 text-center bg-transparent border-none shadow-none transition-all duration-300"
             >
               {activeCue.speaker === 'dispatcher' && (
-                <div className="mb-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[10px] font-mono uppercase tracking-[0.18em] text-amber-300">
+                <div className="mb-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[10px] font-mono uppercase tracking-[0.18em] text-amber-300 [text-shadow:0_1px_6px_rgba(0,0,0,0.95)]">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                   <span>RADİO 112 · DAĞ MƏNTƏQƏSİ</span>
                 </div>
               )}
-              <p className="text-sm sm:text-base font-medium leading-relaxed text-white/95 tracking-wide">
+              <p className="text-sm sm:text-base font-medium leading-relaxed text-white tracking-wide [text-shadow:0_2px_10px_rgba(0,0,0,0.95),0_1px_3px_rgba(0,0,0,0.95)]">
                 {activeCue.textAz}
               </p>
             </div>

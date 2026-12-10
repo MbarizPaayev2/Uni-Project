@@ -104,6 +104,9 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
   const pauseSimulation = useSimulationStore((s) => s.pauseSimulation);
   const resumeSimulation = useSimulationStore((s) => s.resumeSimulation);
   const resetSimulation = useSimulationStore((s) => s.resetSimulation);
+  const workerStatus = useSimulationStore((s) => s.workerStatus);
+  const workerError = useSimulationStore((s) => s.workerError);
+  const retryWorker = useSimulationStore((s) => s.retryWorker);
   const disclaimerAcknowledged = useSimulationStore(
     (s) => s.disclaimerAcknowledged
   );
@@ -150,7 +153,14 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
   );
 
   const handlePrimaryPlayClick = () => {
+    if (workerStatus === 'error') {
+      retryWorker();
+      return;
+    }
     if (!isRunning) {
+      if (metrics.isCompleted || lifecycleStatus === 'completed') {
+        resetSimulation();
+      }
       startSimulation();
     } else if (isPaused) {
       resumeSimulation();
@@ -159,13 +169,16 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
     }
   };
 
-  const primaryBtnLabel = !isRunning
-    ? metrics.isCompleted
-      ? 'Yenidən Başlat'
-      : 'Simulyasiyanı Başlat'
-    : isPaused
-    ? 'Davam Et'
-    : 'Fasilə';
+  const primaryBtnLabel =
+    workerStatus === 'error'
+      ? 'Simulyatoru Bərpa Et'
+      : !isRunning
+      ? metrics.isCompleted
+        ? 'Yenidən Başlat'
+        : 'Simulyasiyanı Başlat'
+      : isPaused
+      ? 'Davam Et'
+      : 'Fasilə';
 
   return (
     <section
@@ -252,6 +265,34 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
           !disclaimerAcknowledged ? 'my-auto py-4' : 'mt-2.5 mb-auto',
         ].join(' ')}
       >
+        {workerStatus === 'error' && (
+          <div
+            role="alert"
+            className="pointer-events-auto max-w-xl w-full rounded-card border border-red-500/70 bg-[rgba(35,12,12,0.92)] backdrop-blur-hud px-4 py-3 shadow-hud-panel flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangleIcon className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="text-xs font-semibold text-red-200">
+                  Simulyasiya mühərrikində xəta baş verdi
+                </p>
+                <p className="text-[11px] font-mono text-red-300/90 break-words">
+                  {workerError ??
+                    'Hesablama modulu dayandırıldı. Yenidən işə salmaq üçün bərpa düyməsini sıxın.'}
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={retryWorker}
+              className="shrink-0"
+            >
+              Simulyatoru Bərpa Et
+            </Button>
+          </div>
+        )}
+
         {!disclaimerAcknowledged ? (
           /* Verbatim Phase 1 Part 4 §15.4 Disclaimer Overlay */
           <div className="pointer-events-auto max-w-lg w-full rounded-card border border-fire-600/50 bg-[rgba(10,26,13,0.92)] backdrop-blur-hud p-6 space-y-4 shadow-hud-panel">

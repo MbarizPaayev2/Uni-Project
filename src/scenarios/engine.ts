@@ -76,22 +76,58 @@ export function computeFirebreakLineCells(
   const minOffset = -Math.floor((widthCells - 1) / 2);
   const maxOffset = Math.floor(widthCells / 2);
 
-  // Standard integer Bresenham walk with bounded loop guard
-  for (let steps = 0; steps < 400; steps++) {
+  const stampBrush = (cx: number, cy: number) => {
     for (let oy = minOffset; oy <= maxOffset; oy++) {
       for (let ox = minOffset; ox <= maxOffset; ox++) {
-        pushCell(x + ox, y + oy);
+        pushCell(cx + ox, cy + oy);
       }
     }
+  };
+
+  // 4-connected orthogonal-stepped Bresenham walk with bounded loop guard
+  // (bridges diagonal steps orthogonally so 8-neighbor fire spread cannot leak through corners)
+  for (let steps = 0; steps < 400; steps++) {
+    stampBrush(x, y);
     if (x === endC && y === endR) break;
+
+    const prevX = x;
+    const prevY = y;
     const e2 = 2 * err;
+    let movedX = false;
+    let movedY = false;
+
     if (e2 > -dy) {
       err -= dy;
       x += sx;
+      movedX = true;
     }
     if (e2 < dx) {
       err += dx;
       y += sy;
+      movedY = true;
+    }
+
+    if (movedX && movedY) {
+      const bridgeAX = prevX + sx;
+      const bridgeAY = prevY;
+      const bridgeBX = prevX;
+      const bridgeBY = prevY + sy;
+
+      const primaryIsA = dx >= dy;
+      const pX = primaryIsA ? bridgeAX : bridgeBX;
+      const pY = primaryIsA ? bridgeAY : bridgeBY;
+      const sX = primaryIsA ? bridgeBX : bridgeAX;
+      const sY = primaryIsA ? bridgeBY : bridgeAY;
+
+      const pInBounds = pX >= 0 && pX < GRID_SIZE && pY >= 0 && pY < GRID_SIZE;
+      const pExcluded = !pInBounds || (exclusionSet?.has(pY * GRID_SIZE + pX) ?? false);
+
+      if (!pExcluded || widthCells > 1) {
+        stampBrush(pX, pY);
+      }
+      if (pExcluded) {
+        stampBrush(sX, sY);
+      }
     }
   }
 
