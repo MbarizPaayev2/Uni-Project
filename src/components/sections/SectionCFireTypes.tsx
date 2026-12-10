@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { SectionContainer } from '@/components/layout/SectionContainer';
 import { Badge } from '@/components/ui/Badge';
+import { ForestStratumDiagram } from './ForestStratumDiagram';
 import { SECTION_C_DATA, type FireTypeInfo } from '@/data/sections/educationalContent';
 
 export const SectionCFireTypes: React.FC = () => {
@@ -93,95 +94,10 @@ export const SectionCFireTypes: React.FC = () => {
                 </span>
               </div>
 
-              <svg
-                viewBox="0 0 640 230"
-                className="w-full h-auto"
-                role="img"
-                aria-label={`Meşə kəsiyi diaqramı: ${activeType.nameAz} vurğulanır`}
-              >
-                {/* Upper Canopy Band */}
-                <rect
-                  x="0"
-                  y="8"
-                  width="640"
-                  height="88"
-                  rx="4"
-                  fill={selectedId === 'crown' ? 'rgba(220,47,2,0.16)' : 'rgba(21,42,24,0.22)'}
-                  stroke={selectedId === 'crown' ? '#dc2f02' : 'rgba(45,106,79,0.25)'}
-                  strokeWidth={selectedId === 'crown' ? '1.5' : '1'}
-                />
-                {/* Surface Litter / Shrub Band */}
-                <rect
-                  x="0"
-                  y="102"
-                  width="640"
-                  height="52"
-                  rx="4"
-                  fill={selectedId === 'surface' ? 'rgba(250,163,7,0.16)' : 'rgba(15,32,16,0.35)'}
-                  stroke={selectedId === 'surface' ? '#faa307' : 'rgba(45,106,79,0.25)'}
-                  strokeWidth={selectedId === 'surface' ? '1.5' : '1'}
-                />
-                {/* Subsurface Peat / Ground Band */}
-                <rect
-                  x="0"
-                  y="160"
-                  width="640"
-                  height="62"
-                  rx="4"
-                  fill={selectedId === 'ground' ? 'rgba(96,165,250,0.16)' : 'rgba(12,18,14,0.8)'}
-                  stroke={selectedId === 'ground' ? '#60a5fa' : 'rgba(45,106,79,0.25)'}
-                  strokeWidth={selectedId === 'ground' ? '1.5' : '1'}
-                />
-
-                {/* Minimal Tree Silhouettes Positioned Clear of Stratum Labels */}
-                {[315, 410, 505, 595].map((tx, idx) => (
-                  <g key={tx}>
-                    {/* Roots in Ground Layer */}
-                    <path
-                      d={`M${tx} 158 L${tx - 16} 195 M${tx} 158 L${tx + 14} 198`}
-                      stroke={selectedId === 'ground' ? '#60a5fa' : '#2d6a4f'}
-                      strokeWidth="2"
-                      opacity="0.7"
-                    />
-                    {/* Trunk */}
-                    <rect
-                      x={tx - 4}
-                      y="58"
-                      width="8"
-                      height="100"
-                      fill="#3f2e21"
-                    />
-                    {/* Ladder Fuel Branches */}
-                    <path
-                      d={`M${tx - 18} 122 L${tx + 18} 116`}
-                      stroke={selectedId === 'surface' ? '#faa307' : '#2d6a4f'}
-                      strokeWidth="2.5"
-                    />
-                    {/* Layered Canopy */}
-                    <polygon
-                      points={`${tx},${20 + (idx % 2) * 6} ${tx - 34},74 ${tx + 34},74`}
-                      fill={selectedId === 'crown' ? '#dc2f02' : '#1e4028'}
-                      opacity={selectedId === 'crown' ? 0.85 : 0.75}
-                    />
-                    <polygon
-                      points={`${tx},${36 + (idx % 2) * 6} ${tx - 42},92 ${tx + 42},92`}
-                      fill={selectedId === 'crown' ? '#e85d04' : '#2d6a4f'}
-                      opacity={selectedId === 'crown' ? 0.72 : 0.65}
-                    />
-                  </g>
-                ))}
-
-                {/* Labels inside SVG */}
-                <text x="16" y="28" fill="#cbd5e1" fontSize="11" fontFamily="monospace">
-                  TAC QATI (Crown)
-                </text>
-                <text x="16" y="124" fill="#cbd5e1" fontSize="11" fontFamily="monospace">
-                  SƏTH QATI (Surface · Kol / Xəzəl)
-                </text>
-                <text x="16" y="182" fill="#cbd5e1" fontSize="11" fontFamily="monospace">
-                  TORPAQ ALTI (Ground / Torf)
-                </text>
-              </svg>
+              <ForestStratumDiagram
+                selected={selectedId}
+                label={`Meşə kəsiyi diaqramı: ${activeType.nameAz} vurğulanır`}
+              />
             </div>
 
             {/* Active Fire Type Details */}

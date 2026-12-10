@@ -253,7 +253,7 @@ export const ScenarioGuideModal: React.FC<ScenarioGuideModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/[0.85] p-3 sm:p-6"
       data-testid="scenario-guide-modal"
       onClick={onClose}
     >

@@ -25,7 +25,9 @@ const SCENE_CHAPTERS: Record<
 
 export const CinematicIntroOverlay: React.FC = () => {
   const status = useCinematicStore((s) => s.status);
-  const elapsedSec = useCinematicStore((s) => s.elapsedSec);
+  // PERF: elapsedSec changes every frame; quantize so this DOM overlay
+  // re-renders ~15x/s instead of 60-144x/s.
+  const elapsedSec = useCinematicStore((s) => Math.round(s.elapsedSec * 15) / 15);
   const isMuted = useCinematicStore((s) => s.isMuted);
   const volume = useCinematicStore((s) => s.volume);
   const skipIntro = useCinematicStore((s) => s.skipIntro);

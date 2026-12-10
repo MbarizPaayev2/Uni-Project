@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
   FireIntensityLevel,
   QualityPreset,
@@ -8,7 +8,6 @@ import type {
   SimulationParams,
 } from '@/types';
 import { windDirectionToCompassAz } from '@/simulation/wind';
-import { HUDPanel } from '@/components/ui/HUDPanel';
 import { Slider } from '@/components/ui/Slider';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -17,6 +16,7 @@ import {
   BrandEmblem,
   CompassIcon,
   RotateCcwIcon,
+  WindIcon,
 } from '@/components/ui/Icons';
 import { useSimulationStore } from '@/store/simulationStore';
 
@@ -84,6 +84,8 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
   onToggleOrbit,
 }) => {
   const [mobileParamsOpen, setMobileParamsOpen] = useState(false);
+  // Control panel can fold down to a slim bar so the 3D forest stays visible
+  const [panelOpen, setPanelOpen] = useState(true);
 
   const params = useSimulationStore((s) => s.params);
   const setParam = useSimulationStore((s) => s.setParam);
@@ -109,8 +111,43 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
     (s) => s.acknowledgeDisclaimer
   );
 
+  // Fold the panel away automatically when a run starts (user can reopen it)
+  const wasActiveRef = useRef(false);
+  const simActive = isRunning && !isPaused;
+  useEffect(() => {
+    if (simActive && !wasActiveRef.current) setPanelOpen(false);
+    wasActiveRef.current = simActive;
+  }, [simActive]);
+
   const statusMeta = getLifecycleBadge(lifecycleStatus);
   const intensityMeta = INTENSITY_LABELS[metrics.intensityLevel];
+
+  const speedChips = (
+    <div className="flex items-center gap-1.5">
+      <span className="text-[11px] font-mono text-text-muted">Sürət:</span>
+      <div
+        className="inline-flex bg-forest-950/80 border border-forest-700/50 rounded p-0.5"
+        role="group"
+        aria-label="Simulyasiya sürəti"
+      >
+        {SPEED_OPTIONS.map((opt) => (
+          <button
+            key={opt.tickRate}
+            type="button"
+            onClick={() => setTickRate(opt.tickRate)}
+            className={[
+              'px-1.5 py-0.5 text-[10px] font-mono rounded transition-colors',
+              tickRate === opt.tickRate
+                ? 'bg-fire-600 text-white font-semibold'
+                : 'text-text-secondary hover:text-text-primary',
+            ].join(' ')}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   const handlePrimaryPlayClick = () => {
     if (!isRunning) {
@@ -275,14 +312,64 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
       </div>
 
       {/* ── Bottom HUD Controls + Persistent Disclaimer Badge ── */}
-      <div className="relative z-20 max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-        <div className="lg:col-span-5 pointer-events-auto">
-          <HUDPanel
-            contained
-            className="lg:!static lg:!w-full"
-            title="Simulyasiya İdarəetməsi"
+      <div className="relative z-20 w-full flex flex-col lg:flex-row gap-3 items-stretch lg:items-end justify-between">
+        <div className={['pointer-events-auto w-full shrink-0', panelOpen ? 'lg:w-[440px]' : 'lg:w-auto'].join(' ')}>
+          {!panelOpen ? (
+            /* ── Folded: slim bar with the essentials ── */
+            <div
+              className="flex items-center gap-2 bg-[rgba(10,26,13,0.88)] backdrop-blur-hud border border-[rgba(45,106,79,0.45)] rounded-hud shadow-hud-panel px-2.5 py-2"
+              role="complementary"
+              aria-label="Simulyasiya İdarəetməsi"
+            >
+              <Button variant="primary" size="sm" onClick={handlePrimaryPlayClick} className="min-w-[92px]">
+                {primaryBtnLabel}
+              </Button>
+              <button
+                type="button"
+                onClick={() => resetSimulation()}
+                title="Sıfırla"
+                aria-label="Sıfırla"
+                className="p-1.5 rounded text-text-secondary hover:text-text-primary hover:bg-forest-800/60"
+              >
+                <RotateCcwIcon className="w-3.5 h-3.5" />
+              </button>
+              {!isMobile && speedChips}
+              <span className="hidden xl:inline-flex items-center gap-1 px-1 text-[11px] font-mono text-text-muted tabular-nums whitespace-nowrap">
+                <WindIcon className="w-3 h-3" />
+                {params.windSpeed} km/s · {params.temperature}°C · {params.humidity}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setPanelOpen(true)}
+                aria-expanded={false}
+                className="ml-auto inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded border border-forest-700/60 bg-forest-900/70 text-text-secondary hover:text-text-primary"
+              >
+                Parametrlər
+                <ChevronIcon up />
+              </button>
+            </div>
+          ) : (
+          <div
+            className="bg-[rgba(10,26,13,0.88)] backdrop-blur-hud border border-[rgba(45,106,79,0.45)] rounded-hud shadow-hud-panel"
+            role="complementary"
+            aria-label="Simulyasiya İdarəetməsi"
           >
-            <div className="space-y-3">
+            <div className="flex items-center justify-between px-3.5 py-2 border-b border-[rgba(45,106,79,0.3)]">
+              <span className="text-label font-mono text-text-secondary uppercase tracking-widest">
+                Simulyasiya İdarəetməsi
+              </span>
+              <button
+                type="button"
+                onClick={() => setPanelOpen(false)}
+                aria-expanded={true}
+                title="Paneli kiçilt"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-mono rounded text-text-secondary hover:text-text-primary hover:bg-forest-800/60"
+              >
+                Kiçilt
+                <ChevronIcon />
+              </button>
+            </div>
+            <div className="p-3.5 space-y-3">
               {/* Primary Lifecycle Buttons + Speed */}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -306,30 +393,7 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
 
               {/* Speed & Vegetation Density Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] font-mono text-text-muted">Sürət:</span>
-                  <div
-                    className="inline-flex bg-forest-950/80 border border-forest-700/50 rounded p-0.5"
-                    role="group"
-                    aria-label="Simulyasiya sürəti"
-                  >
-                    {SPEED_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.tickRate}
-                        type="button"
-                        onClick={() => setTickRate(opt.tickRate)}
-                        className={[
-                          'px-1.5 py-0.5 text-[10px] font-mono rounded transition-colors',
-                          tickRate === opt.tickRate
-                            ? 'bg-fire-600 text-white font-semibold'
-                            : 'text-text-secondary hover:text-text-primary',
-                        ].join(' ')}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {speedChips}
 
                 {isMobile && (
                   <button
@@ -430,10 +494,11 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
                 </span>
               </div>
             </div>
-          </HUDPanel>
+          </div>
+          )}
         </div>
 
-        <div className="lg:col-span-7 flex flex-col items-start lg:items-end justify-end gap-2 pointer-events-none">
+        <div className="flex flex-col items-start lg:items-end justify-end gap-2 pointer-events-none">
           {disclaimerAcknowledged && (
             <div className="pointer-events-auto bg-[rgba(10,26,13,0.82)] backdrop-blur-hud border border-forest-700/50 rounded-hud px-3.5 py-2 max-w-md">
               <p className="text-[11px] text-text-secondary leading-snug">
@@ -447,3 +512,19 @@ export const SectionSimulationFrame: React.FC<SectionSimulationFrameProps> = ({
     </section>
   );
 };
+
+const ChevronIcon: React.FC<{ up?: boolean }> = ({ up = false }) => (
+  <svg
+    viewBox="0 0 24 24"
+    className="w-3.5 h-3.5"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    style={{ transform: up ? 'rotate(180deg)' : undefined }}
+  >
+    <path d="M6 9l6 6 6-6" />
+  </svg>
+);
