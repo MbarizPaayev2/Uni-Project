@@ -345,16 +345,20 @@ export const ForestAtmosphere: React.FC = () => {
       </mesh>
 
       {/* Hemisphere Fill: cool mountain sky above, forest floor bounce below */}
-      <hemisphereLight args={['#b5d3e6', '#3d4f32', 0.94]} />
+      {/* Without shadow maps (low preset) nothing blocks the sun under the
+          canopy, so the forest floor lit up flat and far too bright. The
+          shadowless preset gets a weaker sun and sky fill instead, which
+          approximates the canopy occlusion the shadow map would provide. */}
+      <hemisphereLight args={['#a9c6d8', '#33432a', castShadows ? 0.88 : 0.58]} />
 
       {/* Subtle Ambient Fill so dense canopy interiors stay textured rather than pitch black */}
-      <ambientLight intensity={0.34} color="#445843" />
+      <ambientLight intensity={castShadows ? 0.3 : 0.26} color="#40523e" />
 
       {/* Focus-Tracking Afternoon Directional Sunlight Shadow Caster */}
       <directionalLight
         ref={sunLightRef}
         position={SUN_OFFSET}
-        intensity={3.55}
+        intensity={castShadows ? 3.45 : 1.55}
         color="#ffdca8"
         castShadow={castShadows}
         shadow-mapSize={[shadowMapSize, shadowMapSize]}

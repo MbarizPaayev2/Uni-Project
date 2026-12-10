@@ -36,6 +36,7 @@ import {
 } from './terrainMath';
 import { getForestTextures } from './proceduralTextures';
 import type { TerrainWorkerBuffers } from './forestWorkerTypes';
+import { ForestGrass } from './ForestGrass';
 
 export const TERRAIN_SEGMENTS: Record<QualityPreset, number> = {
   high: 180,
@@ -290,9 +291,9 @@ const ForestTerrainInner: React.FC = () => {
 
     const colors = new Float32Array(pos.count * 3);
 
-    const canopyDuff = new Color('#413c26');
-    const clearingGrass = new Color('#717e43');
-    const valleyMoss = new Color('#3b5530');
+    const canopyDuff = new Color('#352f1e');
+    const clearingGrass = new Color('#56622f');
+    const valleyMoss = new Color('#304628');
     const slopeScree = new Color('#7d7768');
     const outerFade = new Color('#3d4e38');
     const temp = new Color();
@@ -447,16 +448,26 @@ const ForestTerrainInner: React.FC = () => {
   };
 
   return (
-    <mesh
-      ref={meshRef}
-      visible={false}
-      geometry={geometry}
-      material={terrainMaterial}
-      receiveShadow={qualityPreset !== 'low'}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerOut={handlePointerOut}
-      onClick={handleClick}
-    />
+    <>
+      <mesh
+        ref={meshRef}
+        visible={false}
+        geometry={geometry}
+        material={terrainMaterial}
+        receiveShadow={qualityPreset !== 'low'}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerOut={handlePointerOut}
+        onClick={handleClick}
+      />
+      <ForestGrass
+        terrainGeometry={geometry}
+        segments={segments}
+        qualityPreset={qualityPreset}
+        burnTexture={burnTexture}
+        scenarioOverlayTexture={scenarioOverlayTexture}
+        groundMap={textures.groundMap}
+      />
+    </>
   );
 };
