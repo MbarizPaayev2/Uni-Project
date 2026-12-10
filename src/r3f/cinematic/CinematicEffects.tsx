@@ -19,6 +19,12 @@ import {
   SRGBColorSpace,
   Vector3,
 } from 'three';
+import {
+  CylinderGeometry as BranchCylinderGeometry,
+  MeshStandardMaterial as BranchMaterial,
+} from 'three';
+import { mergeGeometries as mergeBranchGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { getForestLayout } from '@/r3f/environment/forestDistribution';
 import { cinematicGroundBurn } from './cinematicGroundBurn';
 import { compileObjectAsync } from '@/r3f/environment/asyncShaderCompile';
 import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
@@ -140,6 +146,39 @@ const WILDFIRE_CENTER_X = 14.5;
 const WILDFIRE_CENTER_Z = 74.0;
 
 const GRASS_FIRE_FLAMES = 72;
+const MAX_FALLING_BRANCHES = 22;
+
+interface BurningBranch {
+  ax: number; // attachment point on the trunk
+  ay: number;
+  az: number;
+  yaw: number;
+  groundY: number;
+  tIgnite: number; // limb catches fire
+  tBreak: number; // limb snaps off
+  fallT: number; // seconds to reach the ground
+  spin: number;
+  length: number;
+}
+
+/** Charred limb: tapered bough (pivot at the trunk end, pointing +X) with a side twig. */
+function buildBranchGeometry() {
+  const bough = new BranchCylinderGeometry(0.045, 0.11, 1.9, 6, 1);
+  bough.rotateZ(-Math.PI / 2);
+  bough.translate(0.95, 0, 0);
+  const twig = new BranchCylinderGeometry(0.018, 0.04, 0.7, 5, 1);
+  twig.rotateZ(-Math.PI / 2 + 0.7);
+  twig.translate(1.35, 0.2, 0.04);
+  const twig2 = new BranchCylinderGeometry(0.015, 0.035, 0.5, 5, 1);
+  twig2.rotateZ(-Math.PI / 2 - 0.5);
+  twig2.rotateX(0.6);
+  twig2.translate(0.8, -0.1, -0.12);
+  const merged = mergeBranchGeometries([bough, twig, twig2], false);
+  bough.dispose();
+  twig.dispose();
+  twig2.dispose();
+  return merged ?? new BranchCylinderGeometry(0.05, 0.1, 1.9, 6);
+}
 
 interface FireClusterNode {
   x: number;
@@ -255,6 +294,26 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
 }) => {
   const { camera, gl, scene } = useThree();
   const groupRef = useRef<Group | null>(null);
+  const branchRef = useRef<InstancedMesh | null>(null);
+  const branchesRef = useRef<BurningBranch[] | null>(null);
+  const branchGeo = useMemo(() => buildBranchGeometry(), []);
+  const branchMat = useMemo(
+    () =>
+      new BranchMaterial({
+        color: '#1b1510',
+        roughness: 0.95,
+        emissive: '#ff4d12',
+        emissiveIntensity: 0.55,
+      }),
+    []
+  );
+  useEffect(
+    () => () => {
+      branchGeo.dispose();
+      branchMat.dispose();
+    },
+    [branchGeo, branchMat]
+  );
   const textures = useMemo(
     () => ({
       smokeTexture: getSmokeSpriteTexture(),
@@ -397,6 +456,16 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   const dummyPos = useMemo(() => new Vector3(), []);
   const dummyQuat = useMemo(() => new Quaternion(), []);
   const rollQuat = useMemo(() => new Quaternion(), []);
+  const branchQuat = useMemo(() => new Quaternion(), []);
+  const branchYawQuat = useMemo(() => new Quaternion(), []);
+  const branchPitchQuat = useMemo(() => new Quaternion(), []);
+  const branchRollQuat = useMemo(() => new Quaternion(), []);
+  const branchUp = useMemo(() => new Vector3(0, 1, 0), []);
+  const branchSide = useMemo(() => new Vector3(0, 0, 1), []);
+  const branchAlong = useMemo(() => new Vector3(1, 0, 0), []);
+  const camInvQuat = useMemo(() => new Quaternion(), []);
+  const hoseQuat = useMemo(() => new Quaternion(), []);
+  const hoseTangent = useMemo(() => new Vector3(), []);
 
   // Film over / replay: grass must not stay burned
   useEffect(
@@ -800,6 +869,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
 
     // 9. Ground Crew Parabolic Water Hose Jet Streams (Scene 07: 36.6s - 40.8s)
     const hd = hoseDropsRef.current;
+    camInvQuat.copy(camera.quaternion).invert();
     if (hd) {
       let count = 0;
       const origins = hoseOriginsRef.current;
@@ -808,16 +878,33 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         for (let hIdx = 0; hIdx < origins.length && hIdx < targets.length; hIdx++) {
           const orig = origins[hIdx];
           const tgt = targets[hIdx];
-          for (let p = 0; p < 72; p++) {
-            const s = ((waveT * 2.4 + p / 72 + hIdx * 0.31) % 1);
-            const wx = orig.x + (tgt.x - orig.x) * s + Math.sin(p * 3.1) * 0.28 * s;
-            const wz = orig.z + (tgt.z - orig.z) * s + Math.cos(p * 2.7) * 0.28 * s;
+          // A hose jet is one continuous rope of water that only frays into
+          // spray near the end: overlapping streaks aligned with the arc,
+          // instead of a string of separate round blobs.
+          const segs = 72;
+          const dxh = tgt.x - orig.x;
+          const dyh = tgt.y - orig.y;
+          const dzh = tgt.z - orig.z;
+          const arcLen = Math.hypot(dxh, dyh, dzh) + 2;
+          for (let p = 0; p < segs; p++) {
+            const s = Math.min(1, (p + ((waveT * 3.0 + hIdx * 0.37) % 1)) / segs);
+            const fray = s * s;
+            const jitter = Math.sin(p * 3.1 + waveT * 9) * 0.22 * fray;
+            const wx = orig.x + dxh * s + jitter;
+            const wz = orig.z + dzh * s + Math.cos(p * 2.7 + waveT * 8) * 0.22 * fray;
             const arcLift = Math.sin(s * Math.PI) * 2.8;
-            const wy = orig.y + (tgt.y - orig.y) * s + arcLift;
-            const sc = (0.14 + s * 0.72) * story.hoseStreamLevel;
+            const wy = orig.y + dyh * s + arcLift;
+            // arc tangent, projected into the view plane to orient the streak
+            hoseTangent.set(dxh, dyh + Math.cos(s * Math.PI) * Math.PI * 2.8, dzh);
+            hoseTangent.applyQuaternion(camInvQuat);
+            const ang = Math.atan2(hoseTangent.y, hoseTangent.x) - Math.PI / 2;
+            rollQuat.setFromAxisAngle(rollAxis, ang);
+            const width = (0.11 + fray * 0.75) * story.hoseStreamLevel;
+            const segLen = (arcLen / segs) * 3.2 * story.hoseStreamLevel;
             dummyPos.set(wx, wy, wz);
-            dummyScale.set(sc, sc * 0.9, 1);
-            dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+            dummyScale.set(width, segLen + fray * 0.6, 1);
+            hoseQuat.copy(dummyQuat).multiply(rollQuat);
+            dummyMat.compose(dummyPos, hoseQuat, dummyScale);
             hd.setMatrixAt(count++, dummyMat);
           }
         }
@@ -825,6 +912,99 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       hd.count = count;
       hd.visible = count > 0;
       if (count > 0) hd.instanceMatrix.needsUpdate = true;
+    }
+    // 10. Burning limbs: sag as the fire weakens them, snap, tumble down, smoulder on the ground
+    const br = branchRef.current;
+    if (br) {
+      if (!branchesRef.current) {
+        try {
+          const layout = getForestLayout();
+          const picked: BurningBranch[] = [];
+          for (let i = 0; i < layout.treeCount && picked.length < MAX_FALLING_BRANCHES; i++) {
+            const x = layout.treePositions[i * 3];
+            const z = layout.treePositions[i * 3 + 2];
+            // trees the film's fire front actually runs through
+            if (x < 2 || x > 30 || z < 58 || z > 90) continue;
+            let best = 1e9;
+            let delay = 1;
+            for (const node of FIRE_CLUSTER_NODES) {
+              const d = (node.x - x) ** 2 + (node.z - z) ** 2;
+              if (d < best) {
+                best = d;
+                delay = node.ignitionDelay;
+              }
+            }
+            if (best > 36) continue;
+            const r = Math.sin(i * 91.7) * 43758.5453;
+            const rnd = r - Math.floor(r);
+            const groundY = layout.treePositions[i * 3 + 1];
+            const ay = groundY + 3.2 + rnd * 4.5 * Math.min(1.4, layout.treeScalesY[i]);
+            const tIgnite = 102.8 + delay * 26 + 1.5;
+            picked.push({
+              ax: x,
+              ay,
+              az: z,
+              yaw: rnd * Math.PI * 2,
+              groundY,
+              tIgnite,
+              tBreak: tIgnite + 3.5 + rnd * 9,
+              fallT: Math.sqrt((2 * Math.max(0.5, ay - groundY - 0.1)) / 9.81),
+              spin: (rnd - 0.5) * 5,
+              length: 0.75 + rnd * 0.6,
+            });
+          }
+          branchesRef.current = picked;
+        } catch {
+          // forest layout not hydrated yet
+        }
+      }
+      let bCount = 0;
+      const list = branchesRef.current;
+      if (list && story.emberLanded) {
+        for (const b of list) {
+          if (t < b.tIgnite) continue;
+          let droop: number;
+          let px = b.ax;
+          let py = b.ay;
+          let pz = b.az;
+          let tumble = 0;
+          let roll = 0;
+          const dirX = Math.cos(b.yaw);
+          const dirZ = -Math.sin(b.yaw);
+          if (t < b.tBreak) {
+            // fibres burn through: the limb sags lower and lower, shuddering in the updraft
+            const k = (t - b.tIgnite) / (b.tBreak - b.tIgnite);
+            droop = 0.08 + k * k * 0.55 + Math.sin(t * 13 + b.yaw * 5) * 0.035 * k;
+          } else {
+            const dt = Math.min(t - b.tBreak, b.fallT);
+            droop = 0.63;
+            // free fall, drifting away from the trunk and tumbling end over end
+            px += dirX * (0.6 + dt * 0.9);
+            pz += dirZ * (0.6 + dt * 0.9);
+            py = b.ay - 0.5 * 9.81 * dt * dt;
+            tumble = dt * (2.2 + Math.abs(b.spin) * 0.3);
+            roll = dt * b.spin;
+            if (t - b.tBreak >= b.fallT) {
+              // landed: lies across the burnt litter
+              py = sampleTerrainHeight(px, pz) + 0.09;
+              tumble = 0;
+              droop = -0.04;
+              roll = b.spin * 0.3;
+            }
+          }
+          branchYawQuat.setFromAxisAngle(branchUp, b.yaw);
+          branchPitchQuat.setFromAxisAngle(branchSide, -(droop + tumble));
+          branchRollQuat.setFromAxisAngle(branchAlong, roll);
+          branchQuat.copy(branchYawQuat).multiply(branchPitchQuat).multiply(branchRollQuat);
+          dummyPos.set(px, py, pz);
+          dummyScale.set(b.length, b.length, b.length);
+          dummyMat.compose(dummyPos, branchQuat, dummyScale);
+          br.setMatrixAt(bCount++, dummyMat);
+        }
+      }
+      br.count = bCount;
+      br.visible = bCount > 0;
+      if (bCount > 0) br.instanceMatrix.needsUpdate = true;
     }
     void tmpColor;
   });
@@ -848,6 +1028,13 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
 
   return (
     <group ref={groupRef} visible={false} name="cinematic-story-effects">
+      {/* Burning limbs that sag, snap and fall */}
+      <instancedMesh
+        ref={branchRef}
+        args={[branchGeo, branchMat, MAX_FALLING_BRANCHES]}
+        frustumCulled={false}
+        castShadow={false}
+      />
       {/* Terrain-hugging dynamic charred burn patch under expanding wildfire */}
       <mesh position={[13, 0, 75.5]} geometry={scorchGeo} material={scorchMat} />
 
