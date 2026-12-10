@@ -469,8 +469,9 @@ const FATHER_GATE_X = -7.2;
 const FATHER_GATE_Z = 106.35;
 const FATHER_COOLER_STAND_X = 3.5;
 const FATHER_COOLER_STAND_Z = 97.7;
-const FATHER_BBQ_STAND_X = 3.55;
-const FATHER_BBQ_STAND_Z = 97.15;
+// Grill moved with the campfire: stand beside it, off the blanket
+const FATHER_BBQ_STAND_X = 5.47;
+const FATHER_BBQ_STAND_Z = 95.6;
 
 const MOTHER_DOOR_X = -6.2;
 const MOTHER_DOOR_Z = 102.6;
@@ -499,12 +500,14 @@ const FATHER_ARRIVE_PATH = buildCubicSplinePath([
 ]);
 const FATHER_BBQ_PATH = buildCubicSplinePath([
   [FATHER_COOLER_STAND_X, FATHER_COOLER_STAND_Z],
-  [3.42, 97.42],
+  [3.2, 96.7],
+  [4.3, 95.75],
   [FATHER_BBQ_STAND_X, FATHER_BBQ_STAND_Z],
 ]);
 const FATHER_CLEAN_PATH = buildCubicSplinePath([
   [FATHER_BBQ_STAND_X, FATHER_BBQ_STAND_Z],
-  [3.42, 97.42],
+  [4.3, 95.75],
+  [3.2, 96.7],
   [FATHER_COOLER_STAND_X, FATHER_COOLER_STAND_Z],
 ]);
 const FATHER_DEPART_PATH = buildCubicSplinePath([
@@ -692,9 +695,9 @@ function evaluateFather(t: number, story: CinematicStoryState): GaitResult {
     yaw = coolerYaw;
     pose = 'cleanup_reach';
     reach = 0.25 + 0.55 * Math.sin(clamp01(localT / 1.0) * Math.PI);
-  } else if (t < 46.7) {
+  } else if (t < 47.9) {
     const prevArc = FATHER_ARRIVE_PATH.totalArc * RAD_PER_M;
-    const legDur = 1.5;
+    const legDur = 2.7;
     const rawU = (t - 45.2) / legDur;
     const u = easeTrapezoid(rawU, 0.2);
     const s = FATHER_BBQ_PATH.evalAt(u);
@@ -706,7 +709,7 @@ function evaluateFather(t: number, story: CinematicStoryState): GaitResult {
     speedMps = (FATHER_BBQ_PATH.totalArc / legDur) * easeTrapezoidDeriv(rawU, 0.2);
     pose = rawU < 0.94 ? 'walk' : 'tend_bbq';
     isWalking = rawU < 0.94;
-  } else if (t < 61.0) {
+  } else if (t < 59.8) {
     x = FATHER_BBQ_STAND_X;
     z = FATHER_BBQ_STAND_Z;
     dockBlend = 1;
@@ -714,8 +717,8 @@ function evaluateFather(t: number, story: CinematicStoryState): GaitResult {
     pose = 'tend_bbq';
   } else if (t < 62.3) {
     const prevArc = (FATHER_ARRIVE_PATH.totalArc + FATHER_BBQ_PATH.totalArc) * RAD_PER_M;
-    const legDur = 1.3;
-    const rawU = (t - 61.0) / legDur;
+    const legDur = 2.5;
+    const rawU = (t - 59.8) / legDur;
     const u = easeTrapezoid(rawU, 0.2);
     const s = FATHER_CLEAN_PATH.evalAt(u);
     x = s.x;
