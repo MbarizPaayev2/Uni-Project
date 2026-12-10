@@ -26,6 +26,43 @@ export interface ScenarioMinimapProps {
  *  - Protected / Critical / Containment / Safe / Exclusion zone outlines
  *  - Click anywhere on minimap to glide camera focus cleanly to that grid sector
  */
+
+// ─── Static terrain base layer ────────────────────────────────
+// 10,000 terrain/forest-noise samples. Computing this when the mission HUD
+// mounted froze the first mission frame (~75 ms), so it is cached at module
+// level and pre-computed in browser idle time right after page load.
+let minimapTerrainCache: Uint8ClampedArray | null = null;
+
+function getMinimapTerrain(): Uint8ClampedArray {
+  if (minimapTerrainCache) return minimapTerrainCache;
+  const data = new Uint8ClampedArray(GRID_SIZE * GRID_SIZE * 4);
+  for (let row = 0; row < GRID_SIZE; row++) {
+    for (let col = 0; col < GRID_SIZE; col++) {
+      const idx = row * GRID_SIZE + col;
+      const { x, z } = gridToWorldCenter(col, row);
+      const h = sampleTerrainHeight(x, z);
+      const cover = sampleForestDensityMask(x, z);
+      const elevShade = Math.min(1, h / 65);
+      const r = Math.round(14 + elevShade * 24 + (1 - cover) * 16);
+      const g = Math.round(32 + cover * 24 + elevShade * 16);
+      const b = Math.round(18 + elevShade * 14);
+      const p = idx * 4;
+      data[p] = r;
+      data[p + 1] = g;
+      data[p + 2] = b;
+      data[p + 3] = 255;
+    }
+  }
+  minimapTerrainCache = data;
+  return data;
+}
+
+if (typeof window !== 'undefined') {
+  const idle = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+  if (idle) idle(() => getMinimapTerrain(), { timeout: 15000 });
+  else window.setTimeout(() => getMinimapTerrain(), 4000);
+}
+
 export const ScenarioMinimap: React.FC<ScenarioMinimapProps> = ({
   scenario,
   className = '',
@@ -40,28 +77,8 @@ export const ScenarioMinimap: React.FC<ScenarioMinimapProps> = ({
   const firebreakHasAnchor = useScenarioStore((s) => s.firebreakHasAnchor);
   const zoneTelemetry = useScenarioStore((s) => s.zoneTelemetry);
 
-  // Cache static 100×100 terrain topography ImageData once per mount
-  const terrainImageData = useMemo(() => {
-    const data = new Uint8ClampedArray(GRID_SIZE * GRID_SIZE * 4);
-    for (let row = 0; row < GRID_SIZE; row++) {
-      for (let col = 0; col < GRID_SIZE; col++) {
-        const idx = row * GRID_SIZE + col;
-        const { x, z } = gridToWorldCenter(col, row);
-        const h = sampleTerrainHeight(x, z);
-        const cover = sampleForestDensityMask(x, z);
-        const elevShade = Math.min(1, h / 65);
-        const r = Math.round(14 + elevShade * 24 + (1 - cover) * 16);
-        const g = Math.round(32 + cover * 24 + elevShade * 16);
-        const b = Math.round(18 + elevShade * 14);
-        const p = idx * 4;
-        data[p] = r;
-        data[p + 1] = g;
-        data[p + 2] = b;
-        data[p + 3] = 255;
-      }
-    }
-    return data;
-  }, []);
+  // Static 100×100 terrain topography, computed once per page (see below)
+  const terrainImageData = useMemo(() => getMinimapTerrain(), []);
 
   // Precompute zone masks for lightweight crisp rendering
   const zoneCellsByType = useMemo(() => {
