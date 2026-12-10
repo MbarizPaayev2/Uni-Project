@@ -12,6 +12,7 @@ import {
   Object3D,
   TubeGeometry,
   Vector3,
+  Box3,
 } from 'three';
 import {
   STATION_POS,
@@ -130,6 +131,7 @@ export const CinematicDirector: React.FC = () => {
   const heliPosRef = useRef<Vector3>(new Vector3(14, 36, 74));
   const prevHeliPosRef = useRef<Vector3>(new Vector3(95, 44, 10));
   const heliSpeedRatioRef = useRef<number>(0);
+  const chaseDirRef = useRef<Vector3>(new Vector3(-0.6, 0, -0.8));
 
   const hoseOriginsRef = useRef<Vector3[]>([
     new Vector3(),
@@ -714,8 +716,42 @@ export const CinematicDirector: React.FC = () => {
 
     // 1. Always update smooth drone/crane/tracking camera
     const camPose = evaluateCinematicCamera(t);
-    camera.position.set(...camPose.pos);
-    camera.lookAt(...camPose.target);
+    // Helicopter sortie: blend the keyframed shot into a chase camera that
+    // stays locked on the aircraft from liftoff through the water drop.
+    const chaseW =
+      Math.min(1, Math.max(0, (t - 156.5) / 2.0)) * (1 - Math.min(1, Math.max(0, (t - 167.8) / 2.2)));
+    if (chaseW > 0) {
+      const hp = evaluateHelicopterPose(t);
+      const hPrev = evaluateHelicopterPose(t - 0.8);
+      let dx = hp.pos[0] - hPrev.pos[0];
+      let dz = hp.pos[2] - hPrev.pos[2];
+      const len = Math.hypot(dx, dz);
+      if (len > 0.05) {
+        dx /= len;
+        dz /= len;
+        chaseDirRef.current.set(dx, 0, dz);
+      } else {
+        dx = chaseDirRef.current.x;
+        dz = chaseDirRef.current.z;
+      }
+      const cx = hp.pos[0] - dx * 17 - dz * 8;
+      const cz = hp.pos[2] - dz * 17 + dx * 8;
+      const cy = Math.max(hp.pos[1] + 5.5, sampleTerrainHeight(cx, cz) + 4);
+      const k = chaseW * chaseW * (3 - 2 * chaseW);
+      camera.position.set(
+        camPose.pos[0] + (cx - camPose.pos[0]) * k,
+        camPose.pos[1] + (cy - camPose.pos[1]) * k,
+        camPose.pos[2] + (cz - camPose.pos[2]) * k
+      );
+      camera.lookAt(
+        camPose.target[0] + (hp.pos[0] - camPose.target[0]) * k,
+        camPose.target[1] + (hp.pos[1] - 2.5 - camPose.target[1]) * k,
+        camPose.target[2] + (hp.pos[2] - camPose.target[2]) * k
+      );
+    } else {
+      camera.position.set(...camPose.pos);
+      camera.lookAt(...camPose.target);
+    }
 
     const frameDt = Math.max(1e-3, Math.min(0.08, delta));
     frameTickRef.current++;
@@ -875,10 +911,22 @@ export const CinematicDirector: React.FC = () => {
       if (scratchRightVec.lengthSq() > 1e-5) scratchRightVec.normalize();
       scratchFwdVec.set(0, 0, 1).applyQuaternion(carrierRoot.quaternion);
       const carrierYaw = Math.atan2(scratchFwdVec.x, scratchFwdVec.z);
+      // Hang the prop by its handle: its top edge sits in the fist instead
+      // of a fixed drop that left it floating below the hand.
+      if (prop.userData.handleTop === undefined) {
+        prop.rotation.set(0, 0, 0);
+        prop.position.set(0, 0, 0);
+        prop.updateMatrixWorld(true);
+        const box = new Box3().setFromObject(prop);
+        const base = new Vector3();
+        prop.getWorldPosition(base);
+        prop.userData.handleTop = Number.isFinite(box.max.y) ? box.max.y - base.y : dropY;
+      }
+      const handleTop = prop.userData.handleTop as number;
       prop.position.set(
-        scratchHandPos.x + scratchRightVec.x * outwardX,
-        scratchHandPos.y - dropY,
-        scratchHandPos.z + scratchRightVec.z * outwardX
+        scratchHandPos.x + scratchRightVec.x * outwardX * 0.25,
+        scratchHandPos.y - handleTop + 0.03,
+        scratchHandPos.z + scratchRightVec.z * outwardX * 0.25
       );
       prop.rotation.set(0, carrierYaw + Math.PI / 2, 0);
       prop.scale.setScalar(1);

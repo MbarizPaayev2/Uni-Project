@@ -55,8 +55,8 @@ const GRASS_LOD: Record<QualityPreset, GrassLod> = {
 
 /** Picnic gear / landmarks the grass must not grow through: x, z, radius. */
 const GRASS_EXCLUDE_CIRCLES: Array<[number, number, number]> = [
-  [5.8, 96.2, 1.15], // campfire stone ring
-  [4.42, 96.75, 0.55], // grill legs
+  [7.6, 95.6, 1.15], // campfire stone ring
+  [6.22, 96.15, 0.55], // grill legs
   [0.4, 98.9, 1.95], // tent floor
   [STATION_POS[0], STATION_POS[1], 34], // station 112 yard + helipad
 ];

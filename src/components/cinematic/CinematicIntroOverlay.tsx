@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
+import { FullscreenButton } from '@/components/ui/FullscreenButton';
 import {
   CINEMATIC_TOTAL_DURATION,
   useCinematicStore,
@@ -282,6 +283,7 @@ export const CinematicIntroOverlay: React.FC = () => {
             )}
           </button>
 
+          <FullscreenButton className="inline-flex items-center px-3 py-2 rounded-full bg-[rgba(10,26,13,0.82)] hover:bg-forest-700/90 border border-forest-500/70 text-text-primary backdrop-blur-sm transition-colors" />
           <button
             type="button"
             onClick={skipIntro}
