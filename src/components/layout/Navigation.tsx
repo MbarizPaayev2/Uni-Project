@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import type { SectionId } from '@/types';
 import { BrandEmblem, RotateCcwIcon } from '@/components/ui/Icons';
 
@@ -128,6 +129,13 @@ export const Navigation: React.FC<NavigationProps> = ({
         <span className="text-[11px] font-mono text-text-muted tabular-nums border-l border-forest-700/60 pl-3">
           {String(currentIdx + 1).padStart(2, '0')} / {MVP_SECTIONS.length}
         </span>
+        <Link
+          href="/teqdimat"
+          title="15 slaydlıq təqdimat"
+          className="px-2.5 py-1 rounded-hud border border-fire-600/60 bg-fire-600/15 text-[11px] font-mono text-fire-400 hover:bg-fire-600/25 transition-colors"
+        >
+          Təqdimat
+        </Link>
         {onTogglePresenter && (
           <button
             type="button"
@@ -219,6 +227,13 @@ export const Navigation: React.FC<NavigationProps> = ({
               </button>
             );
           })}
+          <Link
+            href="/teqdimat"
+            className="w-full flex items-center justify-between px-5 py-3.5 text-left text-body border-t border-forest-700/70 bg-forest-900/40 text-fire-400"
+          >
+            <span>Təqdimat (15 slayd)</span>
+            <span className="text-[11px] font-mono">Aç</span>
+          </Link>
           {onTogglePresenter && (
             <button
               type="button"
