@@ -53,6 +53,9 @@
 html {
   scroll-behavior: smooth;
   font-size: 16px;
+  /* PERF: keep the page width fixed when the film/mission locks scrolling;
+     otherwise the 6px scrollbar toggling resized the WebGL canvas mid-transition */
+  scrollbar-gutter: stable;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

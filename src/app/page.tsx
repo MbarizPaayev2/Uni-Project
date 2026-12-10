@@ -44,6 +44,19 @@ const SECTION_IDS: readonly SectionId[] = [
   'conclusion',
 ];
 
+
+// PERF: these sections take no props and read their own store state, so they
+// never need to re-render with the page. Without memo, every page-level state
+// change (intro ending, active section on scroll, scenario phase) re-rendered
+// all of them at once, which cost ~55 ms when the opening film finished.
+const MemoSectionAIntro = React.memo(SectionAIntro);
+const MemoSectionCFireTypes = React.memo(SectionCFireTypes);
+const MemoSectionDSpreadFactors = React.memo(SectionDSpreadFactors);
+const MemoSectionICoordination = React.memo(SectionICoordination);
+const MemoSectionJCivilProtection = React.memo(SectionJCivilProtection);
+const MemoSectionScenarioFrame = React.memo(SectionScenarioFrame);
+const MemoSectionQuizFrame = React.memo(SectionQuizFrame);
+
 export default function HomePage() {
   const { activeSection, scrollToSection } = useActiveSection(SECTION_IDS);
   const isMobile = useMobileDetect();
@@ -259,11 +272,11 @@ export default function HomePage() {
             onNavigate={handleNavigateSection}
             replayNonce={replayNonce}
           />
-          <SectionAIntro />
-          <SectionCFireTypes />
-          <SectionDSpreadFactors />
-          <SectionICoordination />
-          <SectionJCivilProtection />
+          <MemoSectionAIntro />
+          <MemoSectionCFireTypes />
+          <MemoSectionDSpreadFactors />
+          <MemoSectionICoordination />
+          <MemoSectionJCivilProtection />
         </div>
 
         {/* Simulation section lets open viewport center pass pointer events to SceneCanvas */}
@@ -274,8 +287,8 @@ export default function HomePage() {
         />
 
         <div className={isScenarioStage ? 'pointer-events-none' : 'pointer-events-auto'}>
-          <SectionScenarioFrame />
-          <SectionQuizFrame />
+          <MemoSectionScenarioFrame />
+          <MemoSectionQuizFrame />
           <SectionConclusion
             onNavigate={handleNavigateSection}
             onReplayLanding={handleReplayLanding}

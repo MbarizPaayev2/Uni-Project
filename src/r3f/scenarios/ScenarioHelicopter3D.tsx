@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import {
   Group,
   InstancedMesh,
@@ -20,6 +20,7 @@ import {
   type HelicopterAssembly,
 } from '@/r3f/cinematic/assets/vehicleModels';
 import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { compileObjectAsync } from '@/r3f/environment/asyncShaderCompile';
 import { useScenarioStore } from '@/store/scenarioStore';
 
 const FLIGHT_DURATION_SEC = 6.8;
@@ -44,6 +45,7 @@ export const ScenarioHelicopter3D: React.FC = () => {
   const activeScenario = useScenarioStore((s) => s.activeScenario);
   const helicopterFlight = useScenarioStore((s) => s.helicopterFlight);
 
+  const { gl, camera, scene } = useThree();
   const mountRef = useRef<Group>(null);
   const heliRef = useRef<HelicopterAssembly | null>(null);
   const delugeRef = useRef<InstancedMesh>(null);
@@ -99,6 +101,13 @@ export const ScenarioHelicopter3D: React.FC = () => {
       const assembly = buildDetailedHelicopter(heliGltf, bucketGltf);
       assembly.root.scale.setScalar(2.35);
       assembly.root.position.copy(helipadPos);
+      // Compile shaders + upload textures before it joins the scene, so the
+      // mission's first frames do not freeze on synchronous GPU work.
+      await compileObjectAsync(gl, assembly.root, camera, scene);
+      if (cancelled || !mountEl) {
+        disposeObjectTree(assembly.root);
+        return;
+      }
       heliRef.current = assembly;
       mountEl.add(assembly.root);
       prevPosRef.current.copy(helipadPos);
@@ -114,7 +123,7 @@ export const ScenarioHelicopter3D: React.FC = () => {
         heliRef.current = null;
       }
     };
-  }, [isHeliScenario, helipadPos]);
+  }, [isHeliScenario, helipadPos, gl, camera, scene]);
 
   useEffect(() => {
     return () => {

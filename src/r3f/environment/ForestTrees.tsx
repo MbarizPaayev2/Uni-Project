@@ -6,6 +6,7 @@ import {
   DoubleSide,
   FrontSide,
   Group,
+  BufferAttribute,
   InstancedBufferAttribute,
   InstancedMesh,
   MeshStandardMaterial,
@@ -264,6 +265,9 @@ const ForestTreesInner: React.FC = () => {
 
   const lastCamPos = useRef(new Vector3(99999, 99999, 99999));
   const lastPreset = useRef<QualityPreset | null>(null);
+  // Staggered LOD repack: one archetype per frame against a frozen camera snapshot
+  const repackCursorRef = useRef(TREE_ARCHETYPES.length);
+  const repackCamRef = useRef({ x: 0, z: 0 });
   const lastTreeVersion = useRef(-1);
   const lastEpochRef = useRef(-1);
   const lastResetCountRef = useRef(-1);
@@ -294,6 +298,7 @@ const ForestTreesInner: React.FC = () => {
     }
     treeActiveTier.fill(-1);
     initialPackIndexRef.current = 0;
+    repackCursorRef.current = TREE_ARCHETYPES.length;
     lastCamPos.current.set(99999, 99999, 99999);
   }, [layout, treeActiveTier]);
 
@@ -404,6 +409,14 @@ const ForestTreesInner: React.FC = () => {
         }
       }
 
+      // Upload only the packed [0, count) slice of each buffer, not the full capacity
+      const markRange = (attr: BufferAttribute | InstancedBufferAttribute | null | undefined, c: number) => {
+        if (!attr) return;
+        attr.clearUpdateRanges();
+        if (c > 0) attr.addUpdateRange(0, c * attr.itemSize);
+        attr.needsUpdate = true;
+      };
+
       for (const tier of [0, 1, 2] as const) {
         const c = counts[tier];
         const wMesh = archRefs.wood[tier];
@@ -412,18 +425,16 @@ const ForestTreesInner: React.FC = () => {
         if (wMesh) {
           wMesh.count = c;
           wMesh.visible = c > 0;
-          wMesh.instanceMatrix.needsUpdate = true;
-          if (wMesh.instanceColor) wMesh.instanceColor.needsUpdate = true;
-          const wAttr = wMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
-          if (wAttr) wAttr.needsUpdate = true;
+          markRange(wMesh.instanceMatrix, c);
+          markRange(wMesh.instanceColor, c);
+          markRange(wMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined, c);
         }
         if (fMesh) {
           fMesh.count = c;
           fMesh.visible = c > 0;
-          fMesh.instanceMatrix.needsUpdate = true;
-          if (fMesh.instanceColor) fMesh.instanceColor.needsUpdate = true;
-          const fAttr = fMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined;
-          if (fAttr) fAttr.needsUpdate = true;
+          markRange(fMesh.instanceMatrix, c);
+          markRange(fMesh.instanceColor, c);
+          markRange(fMesh.geometry.getAttribute('aTreeBurn') as InstancedBufferAttribute | undefined, c);
         }
       }
     },
@@ -589,6 +600,7 @@ const ForestTreesInner: React.FC = () => {
       lastEpochRef.current = store.runEpoch;
       lastResetCountRef.current = fireRuntimeState.resetCount;
       treeBurnStates.fill(0);
+      repackCursorRef.current = TREE_ARCHETYPES.length;
       dirtyMeshMask.fill(0);
 
       for (const arch of TREE_ARCHETYPES) {
@@ -660,8 +672,18 @@ const ForestTreesInner: React.FC = () => {
       return;
     }
 
-    // 3b. Distance-based LOD rebuild ONLY when camera moves > 16m or quality preset changes
-    //     (prevents 32,000-tree CPU repacks & 30 GPU buffer uploads 3x/sec during smooth camera sweeps)
+    // 3b. Distance-based LOD rebuild when camera moves > 16m or quality preset changes.
+    //     Spread over frames (one archetype per frame, same camera snapshot) so a
+    //     fast cinematic sweep never repacks all 32,000 trees inside one frame.
+    if (repackCursorRef.current < TREE_ARCHETYPES.length) {
+      const arch = TREE_ARCHETYPES[repackCursorRef.current];
+      const list = layout.indicesByArchetype[arch];
+      for (let i = 0; i < list.length; i++) treeActiveTier[list[i]] = -1;
+      packArchetypeLODs(arch, repackCamRef.current.x, repackCamRef.current.z, fraction, lod1Sq, lod2Sq);
+      repackCursorRef.current += 1;
+      return;
+    }
+
     const movedSq = lastCamPos.current.distanceToSquared(camera.position);
     if (movedSq < 256 && lastPreset.current === qualityPreset) {
       return;
@@ -669,12 +691,9 @@ const ForestTreesInner: React.FC = () => {
 
     lastCamPos.current.copy(camera.position);
     lastPreset.current = qualityPreset;
-
-    treeActiveTier.fill(-1);
-
-    for (const arch of TREE_ARCHETYPES) {
-      packArchetypeLODs(arch, camX, camZ, fraction, lod1Sq, lod2Sq);
-    }
+    repackCamRef.current.x = camX;
+    repackCamRef.current.z = camZ;
+    repackCursorRef.current = 0;
   });
 
   const castLod0Shadow = qualityPreset !== 'low';
