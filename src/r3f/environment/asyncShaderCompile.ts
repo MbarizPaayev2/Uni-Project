@@ -44,11 +44,90 @@ export async function compileObjectAsync(
   try {
     const context = gl.getContext();
     if (context && context.isContextLost()) return;
+    // Shadow-pass depth programs (skinned / morphed variants included) are not
+    // covered by compileAsync: warm them through depth-material proxies so the
+    // first shadow render of a newly revealed model never links a program.
+    const proxies = buildShadowDepthProxies(object);
     await gl.compileAsync(object, camera, scene);
+    if (proxies) {
+      await gl.compileAsync(proxies, camera, scene);
+      proxies.clear();
+    }
+    // Textures are uploaded lazily on first draw (texImage2D blocks the main
+    // thread for large GLB maps). Upload them now, a few per frame.
+    await uploadTexturesGradually(gl, object);
   } catch {
     // Context loss or disposal mid-compile: caller checks cancellation
   }
   await nextFrameYield();
+}
+
+const TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'aoMap',
+  'emissiveMap',
+  'alphaMap',
+  'bumpMap',
+  'lightMap',
+  'displacementMap',
+  'specularMap',
+] as const;
+
+const warmedTextures = new WeakSet<Texture>();
+
+async function uploadTexturesGradually(gl: WebGLRenderer, object: Object3D): Promise<void> {
+  const pending: Texture[] = [];
+  object.traverse((o) => {
+    const mat = (o as Mesh).material;
+    if (!mat) return;
+    const mats = Array.isArray(mat) ? mat : [mat];
+    for (const m of mats) {
+      const rec = m as unknown as Record<string, unknown>;
+      for (const slot of TEXTURE_SLOTS) {
+        const t = rec[slot];
+        if (t && (t as Texture).isTexture && !warmedTextures.has(t as Texture)) {
+          warmedTextures.add(t as Texture);
+          pending.push(t as Texture);
+        }
+      }
+    }
+  });
+  for (let i = 0; i < pending.length; i++) {
+    const ctx = gl.getContext();
+    if (ctx && ctx.isContextLost()) return;
+    gl.initTexture(pending[i]);
+    // ~2 uploads per frame keeps each frame well under budget
+    if (i % 2 === 1) await nextFrameYield();
+  }
+}
+
+const proxyDepthMats = {
+  back: new MeshDepthMaterial({ depthPacking: RGBADepthPacking, side: BackSide }),
+  double: new MeshDepthMaterial({ depthPacking: RGBADepthPacking, side: DoubleSide }),
+};
+
+function buildShadowDepthProxies(object: Object3D): Group | null {
+  let group: Group | null = null;
+  object.traverse((o) => {
+    const mesh = o as Mesh;
+    if (!mesh.isMesh || !mesh.castShadow || (mesh as InstancedMesh).isInstancedMesh) return;
+    // Only skinned / morphed meshes need distinct depth programs; static meshes
+    // share the plain depth program warmed by precompileShadowDepthShadersAsync.
+    const skinned = (mesh as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh === true;
+    const morphed = !!mesh.geometry?.morphAttributes?.position;
+    if (!skinned && !morphed) return;
+    if (!group) group = new Group();
+    const proxy = mesh.clone(false) as Mesh;
+    proxy.material = proxyDepthMats.back;
+    group.add(proxy);
+    const proxy2 = mesh.clone(false) as Mesh;
+    proxy2.material = proxyDepthMats.double;
+    group.add(proxy2);
+  });
+  return group;
 }
 
 const shadowWarmupRegistry = new WeakMap<WebGLRenderer, () => void>();
@@ -117,4 +196,43 @@ export function disposeShadowDepthWarmup(gl: WebGLRenderer): void {
     cleanup();
     shadowWarmupRegistry.delete(gl);
   }
+}
+
+/**
+ * Draws a not-yet-revealed model for two frames far below the terrain under
+ * the camera (hidden by the ground's depth). This makes WebGL upload its
+ * vertex buffers, bone textures and shadow-pass state ahead of time, so the
+ * frame where the model first appears on screen no longer stalls.
+ * The object must not have a parent yet; it is detached again afterwards.
+ */
+export async function warmDrawBelowGround(
+  object: Object3D,
+  parent: Object3D,
+  camera: Camera,
+  groundY: number
+): Promise<void> {
+  if (object.parent) return;
+  const savedPos = object.position.clone();
+  const forced: Object3D[] = [];
+  const unculled: Object3D[] = [];
+  object.traverse((o) => {
+    if (!o.visible) {
+      forced.push(o);
+      o.visible = true;
+    }
+    if ((o as Mesh).isMesh && o.frustumCulled) {
+      unculled.push(o);
+      o.frustumCulled = false;
+    }
+  });
+  object.position.set(camera.position.x, groundY - 120, camera.position.z);
+  parent.add(object);
+  object.updateMatrixWorld(true);
+  await nextFrameYield();
+  await nextFrameYield();
+  parent.remove(object);
+  object.position.copy(savedPos);
+  object.updateMatrixWorld(true);
+  for (const o of forced) o.visible = false;
+  for (const o of unculled) o.frustumCulled = true;
 }
