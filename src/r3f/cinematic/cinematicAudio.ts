@@ -19,15 +19,63 @@ import {
   type CinematicStoryState,
 } from './timeline';
 
-const AUDIO_FILES = {
-  campfire: '/audio/campfire_crackling.ogg',
-  grass: '/audio/dry_grass_ignition.ogg',
-  wildfire: '/audio/wildfire_roar.ogg',
-  rotor: '/audio/helicopter_rotor.ogg',
-  siren: '/audio/firetruck_siren.ogg',
-} as const;
+const AUDIO_FILES: Record<AudioKey, { ogg: string; mp3: string }> = {
+  campfire: {
+    ogg: '/audio/campfire_crackling.ogg',
+    mp3: '/audio/campfire_crackling.mp3',
+  },
+  grass: {
+    ogg: '/audio/dry_grass_ignition.ogg',
+    mp3: '/audio/dry_grass_ignition.mp3',
+  },
+  wildfire: {
+    ogg: '/audio/wildfire_roar.ogg',
+    mp3: '/audio/wildfire_roar.mp3',
+  },
+  rotor: {
+    ogg: '/audio/helicopter_rotor.ogg',
+    mp3: '/audio/helicopter_rotor.mp3',
+  },
+  siren: {
+    ogg: '/audio/firetruck_siren.ogg',
+    mp3: '/audio/firetruck_siren.mp3',
+  },
+};
 
-type AudioKey = keyof typeof AUDIO_FILES;
+function canPlayOggVorbis(): boolean {
+  if (typeof document === 'undefined') return true;
+  try {
+    const audioEl = document.createElement('audio');
+    const support =
+      audioEl.canPlayType('audio/ogg; codecs="vorbis"') ||
+      audioEl.canPlayType('audio/ogg');
+    return support === 'probably' || support === 'maybe';
+  } catch {
+    return false;
+  }
+}
+
+function decodeAudioBufferSafe(
+  ctx: AudioContext,
+  arrayBuffer: ArrayBuffer
+): Promise<AudioBuffer> {
+  return new Promise<AudioBuffer>((resolve, reject) => {
+    try {
+      const maybePromise = ctx.decodeAudioData(
+        arrayBuffer,
+        (decoded) => resolve(decoded),
+        (err) => reject(err ?? new Error('Audio decode failed'))
+      );
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(resolve, reject);
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+type AudioKey = 'campfire' | 'grass' | 'wildfire' | 'rotor' | 'siren';
 
 export interface CinematicAudioMotionCues {
   suvSpeedMps?: number;
@@ -459,20 +507,27 @@ export class CinematicAudioEngine {
     if (this.loadingStarted || !this.ctx || this.disposed) return;
     this.loadingStarted = true;
     const ctx = this.ctx;
+    const preferOgg = canPlayOggVorbis();
 
     await Promise.all(
       (Object.keys(AUDIO_FILES) as AudioKey[]).map(async (key) => {
-        try {
-          const res = await fetch(AUDIO_FILES[key]);
-          if (!res.ok || this.disposed) return;
-          const ab = await res.arrayBuffer();
+        const entry = AUDIO_FILES[key];
+        const urls = preferOgg ? [entry.ogg, entry.mp3] : [entry.mp3, entry.ogg];
+        for (const url of urls) {
           if (this.disposed) return;
-          const buf = await ctx.decodeAudioData(ab);
-          if (this.disposed) return;
-          this.buffers[key] = buf;
-          this.attachDecodedLoop(key, buf);
-        } catch {
-          // Graceful fallback already wired on filtered noise buses
+          try {
+            const res = await fetch(url);
+            if (!res.ok || this.disposed) continue;
+            const ab = await res.arrayBuffer();
+            if (this.disposed) return;
+            const buf = await decodeAudioBufferSafe(ctx, ab);
+            if (this.disposed) return;
+            this.buffers[key] = buf;
+            this.attachDecodedLoop(key, buf);
+            return;
+          } catch {
+            // Try fallback format next, then keep noise-bus procedural fallback
+          }
         }
       })
     );
@@ -811,6 +866,18 @@ export class CinematicAudioEngine {
     this.lastTSec = tSec;
 
     if (muted) {
+      // Keep edge-trigger and cadence trackers synced while muted so unmuting mid-scene
+      // never fires stale queued doors, ignition, or footsteps.
+      this.prevSuvDoorsOpen = story.suvDoorsOpenT > 0.35;
+      this.prevTruckDoorsOpen = story.truckDoorsOpenT > 0.35;
+      this.wasGrassIgnited = story.grassIgnitionActive;
+      this.wasBirdFlushed =
+        cues?.birdFlushActive ?? (tSec >= 100.5 && tSec <= 106.5);
+      this.lastBirdTrigger = tSec;
+      this.lastFootstepT = tSec;
+      this.lastCrewFootstepT = tSec;
+      this.lastPicnicClinkT = tSec;
+      this.lastBrushRustleT = tSec;
       if (this.ctx && this.masterGain) {
         this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
       }
@@ -865,7 +932,8 @@ export class CinematicAudioEngine {
       (story.sceneNumber <= 2 ||
         story.sceneNumber === 7 ||
         Boolean(cues?.peacefulWildlifeNearby)) &&
-      !story.grassIgnitionActive &&
+      story.grassFireIntensity < 0.08 &&
+      story.wildfireScale < 0.08 &&
       (story.sceneNumber <= 3 || story.sceneNumber >= 7);
 
     if (peacefulWildlife && tSec - this.lastBirdTrigger > this.nextBirdInterval) {

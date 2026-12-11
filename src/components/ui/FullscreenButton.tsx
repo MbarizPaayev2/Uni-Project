@@ -6,14 +6,48 @@ import React, { useEffect, useState } from 'react';
 export const FullscreenButton: React.FC<{ className?: string }> = ({ className }) => {
   const [isFull, setIsFull] = useState(false);
   useEffect(() => {
-    const sync = () => setIsFull(Boolean(document.fullscreenElement));
-    sync();
+    let rafId = 0;
+    let timerId = 0;
+    const getFsElement = () =>
+      document.fullscreenElement ||
+      (document as unknown as { webkitFullscreenElement?: Element | null })
+        .webkitFullscreenElement;
+
+    const sync = () => {
+      setIsFull(Boolean(getFsElement()));
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+      if (timerId) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => window.dispatchEvent(new Event('resize')), 200);
+    };
+
+    setIsFull(Boolean(getFsElement()));
     document.addEventListener('fullscreenchange', sync);
-    return () => document.removeEventListener('fullscreenchange', sync);
+    document.addEventListener('webkitfullscreenchange', sync);
+    return () => {
+      document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('webkitfullscreenchange', sync);
+      if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
+    };
   }, []);
+
   const toggle = () => {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void document.documentElement.requestFullscreen?.();
+    const doc = document as unknown as {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (document.fullscreenElement || doc.webkitFullscreenElement) {
+      if (document.exitFullscreen) void document.exitFullscreen();
+      else doc.webkitExitFullscreen?.();
+    } else if (root.requestFullscreen) {
+      void root.requestFullscreen();
+    } else {
+      void root.webkitRequestFullscreen?.();
+    }
   };
   return (
     <button

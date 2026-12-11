@@ -31,6 +31,8 @@ import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
 import { scenePointLights } from '@/r3f/environment/ScenePointLightRig';
 import { sampleCoarseTerrainHeight, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import { getSmokeSpriteTexture } from '@/r3f/fire/fireTextures';
+import { windDirectionToVector2 } from '@/simulation/wind';
+import { CINEMATIC_FIRE_PARAMS } from './realFireSync';
 import { useSimulationStore } from '@/store/simulationStore';
 
 function createFlameSpriteTexture(): CanvasTexture {
@@ -142,8 +144,9 @@ import {
   type CinematicStoryState,
 } from './timeline';
 
-const WILDFIRE_CENTER_X = 14.5;
-const WILDFIRE_CENTER_Z = 74.0;
+const CINEMATIC_WIND = windDirectionToVector2(CINEMATIC_FIRE_PARAMS.windDirection);
+const WILDFIRE_CENTER_X = EMBER_LANDING_POS[0] + CINEMATIC_WIND.x * 15.0;
+const WILDFIRE_CENTER_Z = EMBER_LANDING_POS[2] + CINEMATIC_WIND.z * 15.0;
 
 const GRASS_FIRE_FLAMES = 72;
 const MAX_FALLING_BRANCHES = 22;
@@ -196,8 +199,8 @@ const FIRE_CLUSTER_NODES: FireClusterNode[] = (() => {
   const nodes: FireClusterNode[] = [];
   const rows = 8;
   const cols = 8;
-  const dx = 8.2;
-  const dz = -26.0;
+  const dx = CINEMATIC_WIND.x * 27.0;
+  const dz = CINEMATIC_WIND.z * 27.0;
   const len = Math.hypot(dx, dz);
   const fx = dx / len;
   const fz = dz / len;
@@ -340,10 +343,10 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   const qualityPreset = useSimulationStore((s) => s.qualityPreset);
   const terrainSegs = TERRAIN_SEGMENTS[qualityPreset];
 
-  // Subdivided coarse-terrain-conforming scorch mat centered around wildfire hill (x:13, z:75)
+  // Subdivided coarse-terrain-conforming scorch mat centered along the real NNW wildfire scar
   const scorchGeo = useMemo(() => {
-    const cx = 13.0;
-    const cz = 75.5;
+    const cx = WILDFIRE_CENTER_X;
+    const cz = WILDFIRE_CENTER_Z;
     const g = new PlaneGeometry(54, 58, 36, 36);
     g.rotateX(-Math.PI / 2);
     const pos = g.getAttribute('position') as BufferAttribute;
@@ -614,8 +617,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         const inten = story.grassFireIntensity * ringFade;
         const ringR = 0.3 + story.grassFireIntensity * 2.6 + Math.max(0, t - 111) * 0.55;
         burnedRadius = Math.max(burnedRadius, ringR - 0.35);
-        const windX = 0.62;
-        const windZ = -0.78;
+        const windX = CINEMATIC_WIND.x;
+        const windZ = CINEMATIC_WIND.z;
         for (let i = 0; i < GRASS_FIRE_FLAMES; i++) {
           const seedA = Math.sin(i * 12.9898) * 43758.5453;
           const ra = seedA - Math.floor(seedA);
@@ -643,7 +646,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           dummyPos.set(gx + lean * windX, gy + fh * 0.4 + 0.02, gz + lean * windZ);
           rollQuat.setFromAxisAngle(rollAxis, (ra - 0.5) * 0.5);
           dummyScale.set(fh * (0.45 + ra * 0.45), fh * (1.0 + rb * 0.35), 1);
-          dummyMat.compose(dummyPos, dummyQuat.clone().multiply(rollQuat), dummyScale);
+          rotQuatScratch.copy(dummyQuat).multiply(rollQuat);
+          dummyMat.compose(dummyPos, rotQuatScratch, dummyScale);
           gf.setMatrixAt(gCount++, dummyMat);
         }
       }
@@ -675,9 +679,9 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           const wy = sampleTerrainHeight(node.x, node.z);
           const windTilt = Math.sin(waveT * 6.5 + node.phase) * 0.25 * story.windIntensity;
           dummyPos.set(
-            node.x + windTilt + story.windIntensity * heightScale * 0.14,
+            node.x + windTilt + CINEMATIC_WIND.x * story.windIntensity * heightScale * 0.22,
             wy + heightScale * 0.44,
-            node.z - story.windIntensity * heightScale * 0.16
+            node.z + CINEMATIC_WIND.z * story.windIntensity * heightScale * 0.22
           );
           dummyScale.set(heightScale * 0.72, heightScale * 1.15, 1);
           dummyMat.compose(dummyPos, dummyQuat, dummyScale);
@@ -704,8 +708,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       if (story.campfireLevel > 0.08) {
         for (let i = 0; i < 8; i++) {
           const cycle = ((waveT * 0.28 + i / 8) % 1);
-          const wx = CAMPFIRE_POS[0] + cycle * story.windIntensity * 4.5;
-          const wz = CAMPFIRE_POS[2] - cycle * story.windIntensity * 5.2;
+          const wx = CAMPFIRE_POS[0] + cycle * story.windIntensity * CINEMATIC_WIND.x * 6.5;
+          const wz = CAMPFIRE_POS[2] + cycle * story.windIntensity * CINEMATIC_WIND.z * 6.5;
           const wy = CAMPFIRE_POS[1] + 0.5 + cycle * 4.2;
           const sc = (0.55 + cycle * 1.65) * Math.sin(cycle * Math.PI);
           dummyPos.set(wx, wy, wz);
@@ -719,8 +723,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       if (story.grassSmolderT > 0.02) {
         for (let i = 0; i < 10 && count < 64; i++) {
           const cycle = ((waveT * 0.34 + i / 10) % 1);
-          const ox = Math.sin(i * 2.3) * 0.45 + cycle * story.windIntensity * 2.8;
-          const oz = Math.cos(i * 1.7) * 0.45 - cycle * story.windIntensity * 3.2;
+          const ox = Math.sin(i * 2.3) * 0.45 + cycle * story.windIntensity * CINEMATIC_WIND.x * 4.2;
+          const oz = Math.cos(i * 1.7) * 0.45 + cycle * story.windIntensity * CINEMATIC_WIND.z * 4.2;
           const wx = EMBER_LANDING_POS[0] + ox;
           const wz = EMBER_LANDING_POS[2] + oz;
           const wy = sampleTerrainHeight(wx, wz) + 0.15 + cycle * 3.6;
@@ -743,11 +747,11 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           const wx =
             WILDFIRE_CENTER_X +
             seedA * (5.5 + cycle * 15) +
-            cycle * story.windIntensity * 26;
+            cycle * story.windIntensity * CINEMATIC_WIND.x * 40;
           const wz =
             WILDFIRE_CENTER_Z +
-            seedB * (5.5 + cycle * 15) -
-            cycle * story.windIntensity * 32;
+            seedB * (5.5 + cycle * 15) +
+            cycle * story.windIntensity * CINEMATIC_WIND.z * 40;
           const wy =
             sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) +
             1.8 +
@@ -776,8 +780,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         for (let i = 0; i < 56; i++) {
           const cycle = ((waveT * 0.45 + i / 56) % 1);
           const swirlX = Math.sin(waveT * 3 + i * 2.1) * (2.5 + cycle * 6);
-          const wx = WILDFIRE_CENTER_X + swirlX + cycle * story.windIntensity * 22;
-          const wz = WILDFIRE_CENTER_Z + Math.cos(i * 4.3) * 8 - cycle * story.windIntensity * 26;
+          const wx = WILDFIRE_CENTER_X + swirlX + cycle * story.windIntensity * CINEMATIC_WIND.x * 34;
+          const wz = WILDFIRE_CENTER_Z + Math.cos(i * 4.3) * 8 + cycle * story.windIntensity * CINEMATIC_WIND.z * 34;
           const wy =
             sampleTerrainHeight(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) +
             1.5 +
@@ -819,8 +823,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           const windDrift = age * story.windIntensity * 2.6;
           // the dumped slug stays compact at first, then breaks into spray
           const spread = (0.35 + age * age * 2.2 + age * 1.6) * radial;
-          const wx = valveX + Math.cos(ang) * spread + windDrift * 0.45;
-          const wz = valveZ + Math.sin(ang) * spread - windDrift * 0.55;
+          const wx = valveX + Math.cos(ang) * spread + windDrift * CINEMATIC_WIND.x * 0.85;
+          const wz = valveZ + Math.sin(ang) * spread + windDrift * CINEMATIC_WIND.z * 0.85;
           // Free-fall under gravity + initial dump acceleration (~16.5 m/s^2)
           const wy = valveY - age * 2.5 - 0.5 * 14.5 * age * age;
           const groundY = sampleTerrainHeight(wx, wz);
@@ -1036,7 +1040,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         castShadow={false}
       />
       {/* Terrain-hugging dynamic charred burn patch under expanding wildfire */}
-      <mesh position={[13, 0, 75.5]} geometry={scorchGeo} material={scorchMat} />
+      <mesh position={[WILDFIRE_CENTER_X, 0, WILDFIRE_CENTER_Z]} geometry={scorchGeo} material={scorchMat} />
 
       {/* Campfire flames */}
       <instancedMesh

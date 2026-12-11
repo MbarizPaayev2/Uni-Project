@@ -583,20 +583,37 @@ export function buildDetailedHelicopter(
   };
 }
 
-export async function loadAllVehicleFleet(): Promise<LoadedVehicleFleet | null> {
-  const [suvGltf, truckGltf, heliGltf, bucketGltf] = await Promise.all([
-    loadCinematicGLTF('/models/family_suv.glb'),
+export async function loadSuvVehicle(): Promise<CarAssembly | null> {
+  const suvGltf = await loadCinematicGLTF('/models/family_suv.glb');
+  if (!suvGltf) return null;
+  return buildDetailedSUV(suvGltf);
+}
+
+export interface LoadedEmergencyFleet {
+  truck1: FireTruckAssembly;
+  truck2: FireTruckAssembly;
+  heli: HelicopterAssembly;
+}
+
+export async function loadEmergencyFleet(): Promise<LoadedEmergencyFleet | null> {
+  const [truckGltf, heliGltf, bucketGltf] = await Promise.all([
     loadCinematicGLTF('/models/fire_engine.glb'),
     loadCinematicGLTF('/models/helicopter.gltf'),
     loadCinematicGLTF('/models/bambi_bucket.glb'),
   ]);
-
-  if (!suvGltf || !truckGltf || !heliGltf) return null;
-
+  if (!truckGltf || !heliGltf) return null;
   return {
-    suv: buildDetailedSUV(suvGltf),
     truck1: buildDetailedFireTruck(truckGltf),
     truck2: buildDetailedFireTruck(truckGltf),
     heli: buildDetailedHelicopter(heliGltf, bucketGltf),
   };
+}
+
+export async function loadAllVehicleFleet(): Promise<LoadedVehicleFleet | null> {
+  const [suv, emergency] = await Promise.all([
+    loadSuvVehicle(),
+    loadEmergencyFleet(),
+  ]);
+  if (!suv || !emergency) return null;
+  return { suv, ...emergency };
 }

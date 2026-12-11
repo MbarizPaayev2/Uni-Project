@@ -418,7 +418,7 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
   );
 
   const setupStageT = smoothstep(35.0, 45.0, t);
-  const bbqActiveT = smoothstep(45.2, 48.2, t) * (1 - smoothstep(66.0, 68.0, t));
+  const bbqActiveT = smoothstep(47.8, 50.2, t) * (1 - smoothstep(60.0, 62.0, t));
 
   const familyVisible = t >= 34.4 && t <= 74.5;
   const familyAlpha =
@@ -432,9 +432,9 @@ export function evaluateCinematicStory(tSec: number): CinematicStoryState {
     mixNum(0.18, 0.94, smoothstep(92.0, 108.0, t)) *
     mixNum(1.0, 0.45, smoothstep(172.0, 192.0, t));
 
-  // Coals ignite right after Father arrives at the grill/campfire (t = 45.2s) & stay smoldering!
+  // Coals ignite right as Father reaches the grill (t = 47.9s) & stay smoldering!
   const campfireLevel =
-    smoothstep(45.2, 48.2, t) *
+    smoothstep(47.8, 50.2, t) *
     mixNum(1.0, 0.78, smoothstep(62.0, 92.0, t)) *
     mixNum(1.0, 0.16, smoothstep(138.0, 178.0, t));
 

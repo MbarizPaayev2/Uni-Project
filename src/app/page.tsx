@@ -234,7 +234,7 @@ export default function HomePage() {
       {/* ── Shared R3F 3D Forest & Fire Stage (Desktop + Adaptive Low-Preset Mobile) ── */}
       <div
         className={[
-          'fixed inset-0 z-0',
+          'fixed inset-0 w-screen h-[100dvh] z-0 overflow-hidden',
           canInteractCanvas ? 'pointer-events-auto' : 'pointer-events-none',
           showCrosshairCursor ? 'cursor-crosshair' : '',
         ].join(' ')}

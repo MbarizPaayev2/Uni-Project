@@ -465,28 +465,46 @@ export interface LoadedHumanRoster {
   firefighters: HumanRig[];
 }
 
-export async function loadAllCharacterRigs(): Promise<LoadedHumanRoster | null> {
-  const [f, m, s, d, ff] = await Promise.all([
+export interface LoadedFamilyRoster {
+  father: HumanRig;
+  mother: HumanRig;
+  son: HumanRig;
+  daughter: HumanRig;
+}
+
+export async function loadFamilyCharacterRigs(): Promise<LoadedFamilyRoster | null> {
+  const [f, m, s, d] = await Promise.all([
     loadCinematicGLTF(ROLE_CONFIG.father.url),
     loadCinematicGLTF(ROLE_CONFIG.mother.url),
     loadCinematicGLTF(ROLE_CONFIG.son.url),
     loadCinematicGLTF(ROLE_CONFIG.daughter.url),
-    loadCinematicGLTF(ROLE_CONFIG.firefighter.url),
   ]);
-
-  if (!f || !m || !s || !d || !ff) return null;
-
+  if (!f || !m || !s || !d) return null;
   return {
     father: buildCharacterRigFromGLTF('father', f),
     mother: buildCharacterRigFromGLTF('mother', m),
     son: buildCharacterRigFromGLTF('son', s),
     daughter: buildCharacterRigFromGLTF('daughter', d),
-    firefighters: [
-      buildCharacterRigFromGLTF('firefighter', ff),
-      buildCharacterRigFromGLTF('firefighter', ff),
-      buildCharacterRigFromGLTF('firefighter', ff),
-    ],
   };
+}
+
+export async function loadFirefighterRigs(): Promise<HumanRig[] | null> {
+  const ff = await loadCinematicGLTF(ROLE_CONFIG.firefighter.url);
+  if (!ff) return null;
+  return [
+    buildCharacterRigFromGLTF('firefighter', ff),
+    buildCharacterRigFromGLTF('firefighter', ff),
+    buildCharacterRigFromGLTF('firefighter', ff),
+  ];
+}
+
+export async function loadAllCharacterRigs(): Promise<LoadedHumanRoster | null> {
+  const [family, firefighters] = await Promise.all([
+    loadFamilyCharacterRigs(),
+    loadFirefighterRigs(),
+  ]);
+  if (!family || !firefighters) return null;
+  return { ...family, firefighters };
 }
 
 export function animateHumanRig(

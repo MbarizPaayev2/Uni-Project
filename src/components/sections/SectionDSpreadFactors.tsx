@@ -7,10 +7,136 @@ import { WindIcon, AlertTriangleIcon } from '@/components/ui/Icons';
 import { SECTION_D_DATA, type SpreadFactorInfo } from '@/data/sections/educationalContent';
 import { SlopeFireDiagram } from './SlopeFireDiagram';
 
+const FACTOR_DIAGRAM_META: Record<
+  SpreadFactorInfo['id'],
+  { subtitleAz: string; notes: ReadonlyArray<{ lead: string; body: string }> }
+> = {
+  wind: {
+    subtitleAz: 'Külək Sürəti və Qığılcım Daşınması',
+    notes: [
+      {
+        lead: 'Külək dəyişimi:',
+        body: 'İstiqamət dəyişdikdə yanğının cinahı bir neçə dəqiqəyə əsas aktiv cəbhəyə çevrilə bilər.',
+      },
+      {
+        lead: 'Közərti sıçraması (spotting):',
+        body: 'Güclü axın közərtiləri havaya qaldırıb əsas xətdən öndə yeni ocaqlar yaradır.',
+      },
+    ],
+  },
+  temperature: {
+    subtitleAz: 'İstilik Radiasiyası və Qabaqcadan Qızma',
+    notes: [
+      {
+        lead: '12:00–16:00 pik istilik:',
+        body: 'Yüksək temperatur yanacağı qabaqcadan qızdıraraq alışma astanasını kəskin aşağı salır.',
+      },
+      {
+        lead: 'Torpaq səthi > 50°C:',
+        body: 'Şiddətli isti torf və quru xəzəl qatlarında öz-özünə alışma riskini yüksəldir.',
+      },
+    ],
+  },
+  humidity: {
+    subtitleAz: 'Quru Hava və Rütubət İtkisi (RH)',
+    notes: [
+      {
+        lead: 'RH < 25% kritik hədd:',
+        body: 'Ölü xəzəl və quru otlar havaya nəm itirir, bir qığılcımla alışmağa hazır olur.',
+      },
+      {
+        lead: 'RH > 60% ləngimə:',
+        body: 'Yüksək rütubətdə buxarlanma istilik udur və yanğının yayılma sürətini azaldır.',
+      },
+    ],
+  },
+  vegetation: {
+    subtitleAz: 'Yanacaq Sıxlığı və Tac Keçidi',
+    notes: [
+      {
+        lead: 'Nərdivanvari yanacaq:',
+        body: 'Sıx kollar və alçaq budaqlar yer üstü alovu ağacların üst tacına daşıyır.',
+      },
+      {
+        lead: 'Yanacaq fasilələri:',
+        body: 'Yollar, çaylar və təmiz talalar yanacağın davamlılığını qıraraq cəbhəni zəiflədir.',
+      },
+    ],
+  },
+  topography: {
+    subtitleAz: 'Yamac Bucağı və Baca Effekti',
+    notes: [
+      {
+        lead: 'Cənuba baxan yamac:',
+        body: 'Daha çox günəş işığı, daha quru yanacaq, yüksək alışma riski.',
+      },
+      {
+        lead: 'Dar dərə / kanyon:',
+        body: 'Küləyi sıxaraq "baca effekti" ilə qəfil sürətlənmə yaradır.',
+      },
+    ],
+  },
+  fmc: {
+    subtitleAz: 'Yanacaq Nəmliyi (FMC) və Alışma',
+    notes: [
+      {
+        lead: 'Ölü yanacaq (xəzəl):',
+        body: 'Canlı ağaclardan fərqli olaraq rütubətini hava şəraitinə görə saatlar içində itirir.',
+      },
+      {
+        lead: 'FMC < 10% böhran:',
+        body: 'Quru budaq və xəzəldə yanma istiliyi buxarlanmaya sərf olunmur — cəbhə sürətlənir.',
+      },
+    ],
+  },
+};
+
+const FactorIcon: React.FC<{ id: SpreadFactorInfo['id'] }> = ({ id }) => {
+  switch (id) {
+    case 'wind':
+      return <WindIcon className="w-4 h-4 text-fire-400" />;
+    case 'temperature':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-fire-400" aria-hidden="true">
+          <path d="M14 14.76V3.5a2 2 0 1 0-4 0v11.26a4 4 0 1 0 4 0Z" />
+          <circle cx="12" cy="17.5" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'humidity':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-sky-400" aria-hidden="true">
+          <path d="M12 2.7 6.8 9.2a7 7 0 1 0 10.4 0L12 2.7Z" />
+          <path d="M9.5 15.5a3 3 0 0 0 3 2.5" />
+        </svg>
+      );
+    case 'vegetation':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-emerald-400" aria-hidden="true">
+          <path d="m12 3-5 6h3l-4 6h12l-4-6h3L12 3Z" />
+          <path d="M12 15v6" />
+        </svg>
+      );
+    case 'topography':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-amber-400" aria-hidden="true">
+          <path d="m3 20 7.5-12 4 6 2.5-3.5L21 20H3Z" />
+        </svg>
+      );
+    case 'fmc':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 text-amber-300" aria-hidden="true">
+          <path d="M12 3c-3 3.5-5 6.3-5 9.5a5 5 0 0 0 10 0C17 9.3 15 6.5 12 3Z" />
+          <path d="M12 11v6" />
+        </svg>
+      );
+  }
+};
+
 export const SectionDSpreadFactors: React.FC = () => {
   const [activeId, setActiveId] = useState<SpreadFactorInfo['id']>('wind');
   const activeFactor =
     SECTION_D_DATA.factors.find((f) => f.id === activeId) ?? SECTION_D_DATA.factors[0];
+  const diagramMeta = FACTOR_DIAGRAM_META[activeFactor.id];
 
   return (
     <SectionContainer id="section-d" tone="deep" minHeight="90vh">
@@ -122,27 +248,25 @@ export const SectionDSpreadFactors: React.FC = () => {
           {/* Right 5 cols: Topography Convection Schematic & Compound Warning */}
           <div className="lg:col-span-5 space-y-6">
             <div className="rounded-card border border-forest-700/60 bg-forest-900/50 p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-mono uppercase text-text-muted">
-                  Yamacda Yanğın · {activeFactor.nameAz}
+                  {activeFactor.code} · {diagramMeta.subtitleAz}
                 </span>
-                <WindIcon className="w-4 h-4 text-fire-400" />
+                <FactorIcon id={activeFactor.id} />
               </div>
 
               <SlopeFireDiagram
                 focus={activeId}
-                label={`Yamacda yanğın yayılması: ${activeFactor.nameAz}`}
+                label={`${activeFactor.nameAz}: ${diagramMeta.subtitleAz}`}
               />
 
               <div className="space-y-2 text-xs text-text-secondary border-t border-forest-700/50 pt-3">
-                <p>
-                  <strong className="text-text-primary">Cənuba baxan yamac:</strong>{' '}
-                  Daha çox günəş işığı, daha quru yanacaq, yüksək alışma riski.
-                </p>
-                <p>
-                  <strong className="text-text-primary">Dar dərə / kanyon:</strong>{' '}
-                  Küləyi sıxaraq &ldquo;baca effekti&rdquo; ilə qəfil sürətlənmə yaradır.
-                </p>
+                {diagramMeta.notes.map((note) => (
+                  <p key={note.lead}>
+                    <strong className="text-text-primary">{note.lead}</strong>{' '}
+                    {note.body}
+                  </p>
+                ))}
               </div>
             </div>
 

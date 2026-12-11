@@ -30,7 +30,7 @@ import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
 import { scenePointLights } from '@/r3f/environment/ScenePointLightRig';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useSimulationStore } from '@/store/simulationStore';
-import { loadCinematicGLTF } from './assets/assetLoader';
+import { windDirectionToVector2 } from '@/simulation/wind';
 import {
   buildCampSiteAssembly,
   buildDirtRoadGeometry,
@@ -38,12 +38,18 @@ import {
 } from './assets/campProps';
 import {
   animateHumanRig,
-  loadAllCharacterRigs,
-  type LoadedHumanRoster,
+  loadFamilyCharacterRigs,
+  loadFirefighterRigs,
+  type HumanRig,
+  type LoadedFamilyRoster,
 } from './assets/humanModels';
 import {
-  loadAllVehicleFleet,
-  type LoadedVehicleFleet,
+  disposeVehicleAssembly,
+  loadEmergencyFleet,
+  loadSuvVehicle,
+  type CarAssembly,
+  type FireTruckAssembly,
+  type HelicopterAssembly,
 } from './assets/vehicleModels';
 import {
   loadMountainStation,
@@ -54,7 +60,6 @@ import {
   loadWildlifeEnsemble,
   resetWildlifeMixers,
   updateWildlifeActorAnim,
-  WILDLIFE_MODEL_URLS,
   type WildlifeEnsemble,
 } from './assets/wildlifeModels';
 import { evaluateFamilyNavigation } from './characterNavigation';
@@ -65,6 +70,7 @@ import {
 } from './cinematicAudio';
 import { CinematicEffects } from './CinematicEffects';
 import {
+  CINEMATIC_FIRE_PARAMS,
   resetCinematicFireSync,
   scrubRealSimulationToTime,
   startLiveCinematicFire,
@@ -106,14 +112,42 @@ function smooth(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
-interface MountedStageAssets {
-  camp: CampSiteAssembly;
-  fleet: LoadedVehicleFleet;
-  roster: LoadedHumanRoster;
+const CINEMATIC_WIND = windDirectionToVector2(CINEMATIC_FIRE_PARAMS.windDirection);
+
+const CREW_START_SPOTS: ReadonlyArray<[number, number]> = [
+  [-10.2, 102.2], // Exits Truck 1
+  [-10.8, 104.2], // Exits Truck 1
+  [-12.0, 108.4], // Exits Truck 2
+];
+
+const CREW_FINAL_SPOTS: ReadonlyArray<[number, number]> = [
+  [-2.5, 93.8],
+  [-0.2, 94.8],
+  [-4.4, 96.5],
+];
+
+const CREW_SPRAY_TARGETS: ReadonlyArray<[number, number]> = [
+  [10.5, 80.5],
+  [14.0, 77.5],
+  [17.5, 81.5],
+];
+
+interface EmergencyWaveAssets {
+  firefighters: HumanRig[];
+  truck1: FireTruckAssembly;
+  truck2: FireTruckAssembly;
+  heli: HelicopterAssembly;
   station: MountainStationAssembly | null;
-  wildlife: WildlifeEnsemble | null;
   hoseMeshes: Mesh[];
   hoseMat: MeshStandardMaterial;
+}
+
+interface MountedStageAssets {
+  camp: CampSiteAssembly;
+  wildlife: WildlifeEnsemble | null;
+  family?: LoadedFamilyRoster | null;
+  suv?: CarAssembly | null;
+  emergency?: EmergencyWaveAssets | null;
 }
 
 export const CinematicDirector: React.FC = () => {
@@ -125,6 +159,9 @@ export const CinematicDirector: React.FC = () => {
   const roadMeshRef = useRef<Mesh | null>(null);
   const stageRef = useRef<MountedStageAssets | null>(null);
   const audioRef = useRef<CinematicAudioEngine | null>(null);
+  const wave1ReadyRef = useRef<boolean>(false);
+  const wave2TriggerRef = useRef<(() => void) | null>(null);
+  const wave3TriggerRef = useRef<(() => void) | null>(null);
 
   const elapsedRef = useRef<number>(0);
   const storyRef = useRef<CinematicStoryState>(evaluateCinematicStory(0));
@@ -240,34 +277,18 @@ export const CinematicDirector: React.FC = () => {
   );
 
   useEffect(() => {
-    if (status !== 'PLAYING') return;
-    if (typeof window !== 'undefined') {
-      (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = false;
-    }
-    const urls = [
-      '/models/mountain_station.glb',
-      '/models/family_suv.glb',
-      '/models/fire_engine.glb',
-      '/models/helicopter.gltf',
-      '/models/bambi_bucket.glb',
-      '/models/father.glb',
-      '/models/mother.glb',
-      '/models/son.glb',
-      '/models/daughter.glb',
-      '/models/firefighter.glb',
-      ...WILDLIFE_MODEL_URLS,
-    ];
-    urls.forEach((u) => {
-      void loadCinematicGLTF(u);
-    });
-  }, [status]);
-
-  useEffect(() => {
     if (status !== 'PLAYING' || !forestReady) return;
     const group = stageGroupRef.current;
     if (!group) return;
 
     let cancelled = false;
+    let wave2State: 'idle' | 'loading' | 'ready' = 'idle';
+    let wave3State: 'idle' | 'loading' | 'ready' = 'idle';
+    wave1ReadyRef.current = false;
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = false;
+    }
+
     prevCarPosRef.current = null;
     carRollAngleRef.current = 0;
     prevTruckPosRef.current = [null, null];
@@ -307,100 +328,243 @@ export const CinematicDirector: React.FC = () => {
     camera.position.set(...initCam.pos);
     camera.lookAt(...initCam.target);
 
-    // Staggered asset loading + KHR_parallel_shader_compile warmup across waves
     const yieldMs = (ms: number) =>
       new Promise<void>((resolve) => {
         setTimeout(resolve, ms);
       });
 
+    const loadWave2 = async () => {
+      if (wave2State !== 'idle' || cancelled || !group || !stageRef.current) return;
+      wave2State = 'loading';
+      try {
+        const [family, suv] = await Promise.all([
+          loadFamilyCharacterRigs(),
+          loadSuvVehicle(),
+        ]);
+        if (cancelled || !group || !stageRef.current || !family || !suv) {
+          if (family) {
+            disposeHierarchy(family.father.root);
+            disposeHierarchy(family.mother.root);
+            disposeHierarchy(family.son.root);
+            disposeHierarchy(family.daughter.root);
+          }
+          if (suv) {
+            disposeVehicleAssembly(suv.root);
+          }
+          wave2State = 'idle';
+          return;
+        }
+
+        const warmTargets: Object3D[] = [
+          family.father.root,
+          family.mother.root,
+          family.son.root,
+          family.daughter.root,
+          suv.root,
+        ];
+        const groundBase = sampleTerrainHeight(camera.position.x, camera.position.z);
+        for (const obj of warmTargets) {
+          if (cancelled) break;
+          await compileObjectAsync(gl, obj, camera, scene);
+          if (cancelled) break;
+          await warmDrawBelowGround(obj, group, camera, groundBase);
+        }
+
+        if (cancelled || !group || !stageRef.current) {
+          disposeHierarchy(family.father.root);
+          disposeHierarchy(family.mother.root);
+          disposeHierarchy(family.son.root);
+          disposeHierarchy(family.daughter.root);
+          disposeVehicleAssembly(suv.root);
+          wave2State = 'idle';
+          return;
+        }
+
+        suv.root.visible = false;
+        family.father.root.visible = false;
+        family.mother.root.visible = false;
+        family.son.root.visible = false;
+        family.daughter.root.visible = false;
+        group.add(
+          suv.root,
+          family.father.root,
+          family.mother.root,
+          family.son.root,
+          family.daughter.root
+        );
+        stageRef.current.family = family;
+        stageRef.current.suv = suv;
+        wave2State = 'ready';
+      } catch {
+        wave2State = 'idle';
+      }
+    };
+
+    const loadWave3 = async () => {
+      if (wave3State !== 'idle' || cancelled || !group || !stageRef.current) return;
+      wave3State = 'loading';
+      try {
+        const [firefighters, fleet, station] = await Promise.all([
+          loadFirefighterRigs(),
+          loadEmergencyFleet(),
+          loadMountainStation(),
+        ]);
+        if (cancelled || !group || !stageRef.current || !firefighters || !fleet) {
+          if (firefighters) firefighters.forEach((f) => disposeHierarchy(f.root));
+          if (fleet) {
+            disposeVehicleAssembly(fleet.truck1.root);
+            disposeVehicleAssembly(fleet.truck2.root);
+            disposeVehicleAssembly(fleet.heli.root);
+          }
+          if (station) disposeHierarchy(station.root);
+          wave3State = 'idle';
+          return;
+        }
+
+        const hoseMat = new MeshStandardMaterial({ color: '#18181b', roughness: 0.72 });
+        const hoseMeshes: Mesh[] = [];
+        for (let i = 0; i < firefighters.length; i++) {
+          const ff = firefighters[i];
+          const [fx, fz] = CREW_FINAL_SPOTS[i];
+          const [sTx, sTz] = CREW_SPRAY_TARGETS[i];
+          const fy = sampleTerrainHeight(fx, fz);
+
+          ff.root.position.set(fx, fy, fz);
+          ff.root.lookAt(sTx, fy, sTz);
+          animateHumanRig(ff, 'firefighter_hose', 170 + i * 0.4);
+          ff.root.updateMatrixWorld(true);
+          const couplingPos = new Vector3();
+          (ff.nozzleHoseSocket ?? ff.handMountR).getWorldPosition(couplingPos);
+
+          const tx = -9.8;
+          const tz = 100.8;
+          const dx = sTx - fx;
+          const dz = sTz - fz;
+          const dLen = Math.hypot(dx, dz) || 1;
+          const fwdX = dx / dLen;
+          const fwdZ = dz / dLen;
+          const rightX = -fwdZ;
+          const rightZ = fwdX;
+
+          const midX = (tx + fx) * 0.5 + (i - 1) * 1.1;
+          const midZ = (tz + fz) * 0.5 + 1.8;
+          const heelX = fx - fwdX * 0.95 + rightX * 0.55;
+          const heelZ = fz - fwdZ * 0.95 + rightZ * 0.55;
+          const hipX = fx - fwdX * 0.22 + rightX * 0.42;
+          const hipZ = fz - fwdZ * 0.22 + rightZ * 0.42;
+
+          const curve = new CatmullRomCurve3([
+            new Vector3(tx, sampleTerrainHeight(tx, tz) + 0.9, tz),
+            new Vector3(midX, sampleTerrainHeight(midX, midZ) + 0.06, midZ),
+            new Vector3(heelX, sampleTerrainHeight(heelX, heelZ) + 0.05, heelZ),
+            new Vector3(hipX, fy + 0.68, hipZ),
+            couplingPos,
+          ]);
+          const hose = new Mesh(new TubeGeometry(curve, 28, 0.036, 7, false), hoseMat);
+          hose.castShadow = true;
+          hose.visible = false;
+          hoseMeshes.push(hose);
+          group.add(hose);
+        }
+
+        if (station) {
+          const stY = sampleTerrainHeight(STATION_POS[0], STATION_POS[1]);
+          station.root.position.set(STATION_POS[0], stY, STATION_POS[1]);
+          station.root.rotation.y = STATION_YAW_RAD;
+          station.root.visible = true;
+          await compileObjectAsync(gl, station.root, camera, scene);
+        }
+
+        const warmTargets: Object3D[] = [
+          ...firefighters.map((f) => f.root),
+          fleet.truck1.root,
+          fleet.truck2.root,
+          fleet.heli.root,
+          ...hoseMeshes.slice(0, 1),
+        ];
+        const groundBase = sampleTerrainHeight(camera.position.x, camera.position.z);
+        for (const obj of warmTargets) {
+          if (cancelled) break;
+          const prevParent = obj.parent;
+          if (prevParent) prevParent.remove(obj);
+          await compileObjectAsync(gl, obj, camera, scene);
+          if (cancelled) break;
+          await warmDrawBelowGround(obj, group, camera, groundBase);
+          if (prevParent) prevParent.add(obj);
+        }
+
+        if (cancelled || !group || !stageRef.current) {
+          hoseMeshes.forEach((h) => {
+            group.remove(h);
+            disposeHierarchy(h);
+          });
+          hoseMat.dispose();
+          firefighters.forEach((f) => disposeHierarchy(f.root));
+          disposeVehicleAssembly(fleet.truck1.root);
+          disposeVehicleAssembly(fleet.truck2.root);
+          disposeVehicleAssembly(fleet.heli.root);
+          if (station) disposeHierarchy(station.root);
+          wave3State = 'idle';
+          return;
+        }
+
+        fleet.truck1.root.visible = false;
+        fleet.truck2.root.visible = false;
+        fleet.heli.root.visible = false;
+        firefighters.forEach((f) => {
+          f.root.visible = false;
+          group.add(f.root);
+        });
+        group.add(fleet.truck1.root, fleet.truck2.root, fleet.heli.root);
+        if (station) group.add(station.root);
+
+        stageRef.current.emergency = {
+          firefighters,
+          truck1: fleet.truck1,
+          truck2: fleet.truck2,
+          heli: fleet.heli,
+          station,
+          hoseMeshes,
+          hoseMat,
+        };
+        wave3State = 'ready';
+      } catch {
+        wave3State = 'idle';
+      }
+    };
+
+    wave2TriggerRef.current = () => {
+      void loadWave2();
+    };
+    wave3TriggerRef.current = () => {
+      void loadWave3();
+    };
+
+    // Wave 1 (Act 1 immediate): road + campsite + woodland wildlife ONLY (skip before 10s never fetches SUV/Station/Trucks/Heli)
     void (async () => {
       await compileObjectAsync(gl, roadMesh, camera, scene);
       if (cancelled || !group) return;
       roadMesh.visible = true;
 
-      await yieldMs(120);
+      await yieldMs(90);
       if (cancelled || !group) return;
 
-      const camp = await buildCampSiteAssembly(
-        PICNIC_CENTER_X,
-        PICNIC_CENTER_Z,
-        CAMPFIRE_POS[0],
-        CAMPFIRE_POS[2],
-        EMBER_LANDING_POS[0],
-        EMBER_LANDING_POS[2]
-      );
+      const [camp, wildlife] = await Promise.all([
+        buildCampSiteAssembly(
+          PICNIC_CENTER_X,
+          PICNIC_CENTER_Z,
+          CAMPFIRE_POS[0],
+          CAMPFIRE_POS[2],
+          EMBER_LANDING_POS[0],
+          EMBER_LANDING_POS[2]
+        ),
+        loadWildlifeEnsemble(),
+      ]);
+
       if (!cancelled && group) {
         await compileObjectAsync(gl, camp.root, camera, scene);
       }
-      if (cancelled || !group) {
-        disposeHierarchy(camp.root);
-        camp.blanketTex.dispose();
-        return;
-      }
-
-      await yieldMs(90);
-      if (cancelled || !group) {
-        disposeHierarchy(camp.root);
-        camp.blanketTex.dispose();
-        return;
-      }
-
-      const roster = await loadAllCharacterRigs();
-      if (roster && !cancelled && group) {
-        await compileObjectAsync(gl, roster.father.root, camera, scene);
-        await compileObjectAsync(gl, roster.mother.root, camera, scene);
-        await compileObjectAsync(gl, roster.son.root, camera, scene);
-        await compileObjectAsync(gl, roster.daughter.root, camera, scene);
-        for (const ff of roster.firefighters) {
-          if (cancelled) break;
-          await compileObjectAsync(gl, ff.root, camera, scene);
-        }
-      }
-      if (cancelled || !group || !roster) {
-        disposeHierarchy(camp.root);
-        camp.blanketTex.dispose();
-        if (roster) {
-          disposeHierarchy(roster.father.root);
-          disposeHierarchy(roster.mother.root);
-          disposeHierarchy(roster.son.root);
-          disposeHierarchy(roster.daughter.root);
-          roster.firefighters.forEach((f) => disposeHierarchy(f.root));
-        }
-        return;
-      }
-
-      await yieldMs(90);
-      if (cancelled || !group) {
-        disposeHierarchy(camp.root);
-        camp.blanketTex.dispose();
-        disposeHierarchy(roster.father.root);
-        disposeHierarchy(roster.mother.root);
-        disposeHierarchy(roster.son.root);
-        disposeHierarchy(roster.daughter.root);
-        roster.firefighters.forEach((f) => disposeHierarchy(f.root));
-        return;
-      }
-
-      const [fleet, station, wildlife] = await Promise.all([
-        loadAllVehicleFleet(),
-        loadMountainStation(),
-        loadWildlifeEnsemble(),
-      ]);
-      if (fleet && !cancelled && group) {
-        await compileObjectAsync(gl, fleet.suv.root, camera, scene);
-        await compileObjectAsync(gl, fleet.truck1.root, camera, scene);
-        await compileObjectAsync(gl, fleet.truck2.root, camera, scene);
-        await compileObjectAsync(gl, fleet.heli.root, camera, scene);
-      }
-      if (station && !cancelled && group) {
-        const stY = sampleTerrainHeight(STATION_POS[0], STATION_POS[1]);
-        station.root.position.set(STATION_POS[0], stY, STATION_POS[1]);
-        station.root.rotation.y = STATION_YAW_RAD;
-        station.root.visible = true;
-        await compileObjectAsync(gl, station.root, camera, scene);
-      }
-      if (wildlife && !cancelled && group) {
-        // Staggered representative shader compile (1 per species) avoids startup stalls
+      if (!cancelled && group && wildlife) {
         const reps = [
           wildlife.stag,
           wildlife.does[0],
@@ -414,180 +578,46 @@ export const CinematicDirector: React.FC = () => {
           }
         }
       }
-      if (cancelled || !group || !fleet) {
-        disposeHierarchy(camp.root);
-        camp.blanketTex.dispose();
-        disposeHierarchy(roster.father.root);
-        disposeHierarchy(roster.mother.root);
-        disposeHierarchy(roster.son.root);
-        disposeHierarchy(roster.daughter.root);
-        roster.firefighters.forEach((f) => disposeHierarchy(f.root));
-        if (fleet) {
-          disposeHierarchy(fleet.suv.root);
-          disposeHierarchy(fleet.truck1.root);
-          disposeHierarchy(fleet.truck2.root);
-          disposeHierarchy(fleet.heli.root);
-        }
-        if (station) disposeHierarchy(station.root);
-        if (wildlife) disposeWildlifeEnsemble(wildlife);
-        return;
-      }
 
-      const hoseMat = new MeshStandardMaterial({ color: '#18181b', roughness: 0.72 });
-      const ffFinalSpots: Array<[number, number]> = [
-        [-1.0, 93.0],
-        [2.0, 91.8],
-        [5.0, 93.0],
-      ];
-      const ffSprayTargets: Array<[number, number]> = [
-        [10.5, 80.5],
-        [14.0, 77.5],
-        [17.5, 81.5],
-      ];
-      const hoseMeshes: Mesh[] = [];
-      for (let i = 0; i < roster.firefighters.length; i++) {
-        const ff = roster.firefighters[i];
-        const [fx, fz] = ffFinalSpots[i];
-        const [sTx, sTz] = ffSprayTargets[i];
-        const fy = sampleTerrainHeight(fx, fz);
-
-        // Evaluate exact right-hand nozzle rear coupling world position in attack stance
-        ff.root.position.set(fx, fy, fz);
-        ff.root.lookAt(sTx, fy, sTz);
-        animateHumanRig(ff, 'firefighter_hose', 170 + i * 0.4);
-        ff.root.updateMatrixWorld(true);
-        const couplingPos = new Vector3();
-        (ff.nozzleHoseSocket ?? ff.handMountR).getWorldPosition(couplingPos);
-
-        const tx = -9.8;
-        const tz = 100.8;
-        const dx = sTx - fx;
-        const dz = sTz - fz;
-        const dLen = Math.hypot(dx, dz) || 1;
-        const fwdX = dx / dLen;
-        const fwdZ = dz / dLen;
-        const rightX = -fwdZ;
-        const rightZ = fwdX;
-
-        const midX = (tx + fx) * 0.5 + (i - 1) * 1.1;
-        const midZ = (tz + fz) * 0.5 + 1.8;
-        const heelX = fx - fwdX * 0.95 + rightX * 0.55;
-        const heelZ = fz - fwdZ * 0.95 + rightZ * 0.55;
-        const hipX = fx - fwdX * 0.22 + rightX * 0.42;
-        const hipZ = fz - fwdZ * 0.22 + rightZ * 0.42;
-
-        const curve = new CatmullRomCurve3([
-          new Vector3(tx, sampleTerrainHeight(tx, tz) + 0.9, tz),
-          new Vector3(midX, sampleTerrainHeight(midX, midZ) + 0.06, midZ),
-          new Vector3(heelX, sampleTerrainHeight(heelX, heelZ) + 0.05, heelZ),
-          new Vector3(hipX, fy + 0.68, hipZ),
-          couplingPos,
-        ]);
-        const hose = new Mesh(new TubeGeometry(curve, 28, 0.036, 7, false), hoseMat);
-        hose.castShadow = true;
-        hose.visible = false;
-        hoseMeshes.push(hose);
-        group.add(hose);
-      }
-      if (hoseMeshes[0]) {
-        await compileObjectAsync(gl, hoseMeshes[0], camera, scene);
-      }
       if (cancelled || !group) {
-        hoseMeshes.forEach((h) => {
-          group.remove(h);
-          disposeHierarchy(h);
-        });
         disposeHierarchy(camp.root);
         camp.blanketTex.dispose();
-        disposeHierarchy(roster.father.root);
-        disposeHierarchy(roster.mother.root);
-        disposeHierarchy(roster.son.root);
-        disposeHierarchy(roster.daughter.root);
-        roster.firefighters.forEach((f) => disposeHierarchy(f.root));
-        disposeHierarchy(fleet.suv.root);
-        disposeHierarchy(fleet.truck1.root);
-        disposeHierarchy(fleet.truck2.root);
-        disposeHierarchy(fleet.heli.root);
-        if (station) disposeHierarchy(station.root);
         if (wildlife) disposeWildlifeEnsemble(wildlife);
         return;
       }
-
-      // Pre-upload each hidden model's GPU data one at a time (a couple of
-      // frames each, drawn under the terrain) so its first on-screen frame
-      // later in the film does not freeze the animation.
-      const warmList: Object3D[] = [
-        roster.father.root,
-        roster.mother.root,
-        roster.son.root,
-        roster.daughter.root,
-        ...roster.firefighters.map((f) => f.root),
-        fleet.suv.root,
-        fleet.truck1.root,
-        fleet.truck2.root,
-        fleet.heli.root,
-        ...hoseMeshes.slice(0, 1),
-      ];
-      for (const obj of warmList) {
-        if (cancelled) break;
-        const hoseParent = obj.parent;
-        if (hoseParent) hoseParent.remove(obj);
-        await warmDrawBelowGround(
-          obj,
-          group,
-          camera,
-          sampleTerrainHeight(camera.position.x, camera.position.z)
-        );
-        if (hoseParent) hoseParent.add(obj);
-      }
-
-      // Keep off-act models hidden on mount so GPU never draws them during Act 1
-      fleet.suv.root.visible = false;
-      fleet.truck1.root.visible = false;
-      fleet.truck2.root.visible = false;
-      fleet.heli.root.visible = false;
-      roster.father.root.visible = false;
-      roster.mother.root.visible = false;
-      roster.son.root.visible = false;
-      roster.daughter.root.visible = false;
 
       group.add(camp.root);
-      group.add(fleet.suv.root);
-      group.add(fleet.truck1.root);
-      group.add(fleet.truck2.root);
-      group.add(fleet.heli.root);
-      if (station) group.add(station.root);
       if (wildlife) {
         wildlife.all.forEach((w) => {
           w.root.visible = false;
           group.add(w.root);
         });
       }
-      group.add(roster.father.root);
-      group.add(roster.mother.root);
-      group.add(roster.son.root);
-      group.add(roster.daughter.root);
-      roster.firefighters.forEach((f) => {
-        f.root.visible = false;
-        group.add(f.root);
-      });
 
       stageRef.current = {
         camp,
-        fleet,
-        roster,
-        station,
         wildlife,
-        hoseMeshes,
-        hoseMat,
+        family: null,
+        suv: null,
+        emergency: null,
       };
+      wave1ReadyRef.current = true;
+
       if (typeof window !== 'undefined') {
         (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = true;
       }
+
+      // If user sought ahead while Wave 1 was loading, immediately trigger needed waves
+      const curT = useCinematicStore.getState().elapsedSec;
+      if (curT >= 10.0) void loadWave2();
+      if (curT >= 110.0) void loadWave3();
     })();
 
     return () => {
       cancelled = true;
+      wave1ReadyRef.current = false;
+      wave2TriggerRef.current = null;
+      wave3TriggerRef.current = null;
       if (typeof window !== 'undefined') {
         (window as unknown as { __CINEMATIC_STAGE_READY?: boolean }).__CINEMATIC_STAGE_READY = false;
       }
@@ -606,35 +636,48 @@ export const CinematicDirector: React.FC = () => {
       const st = stageRef.current;
       stageRef.current = null;
       if (st) {
-        group.remove(
-          st.camp.root,
-          st.fleet.suv.root,
-          st.fleet.truck1.root,
-          st.fleet.truck2.root,
-          st.fleet.heli.root,
-          ...(st.station ? [st.station.root] : []),
-          st.roster.father.root,
-          st.roster.mother.root,
-          st.roster.son.root,
-          st.roster.daughter.root,
-          ...st.roster.firefighters.map((f) => f.root),
-          ...(st.wildlife ? st.wildlife.all.map((w) => w.root) : []),
-          ...st.hoseMeshes
-        );
+        group.remove(st.camp.root);
         disposeHierarchy(st.camp.root);
         st.camp.blanketTex.dispose();
-        disposeHierarchy(st.fleet.suv.root);
-        disposeHierarchy(st.fleet.truck1.root);
-        disposeHierarchy(st.fleet.truck2.root);
-        disposeHierarchy(st.fleet.heli.root);
-        if (st.station) disposeHierarchy(st.station.root);
-        if (st.wildlife) disposeWildlifeEnsemble(st.wildlife);
-        disposeHierarchy(st.roster.father.root);
-        disposeHierarchy(st.roster.mother.root);
-        disposeHierarchy(st.roster.son.root);
-        disposeHierarchy(st.roster.daughter.root);
-        st.roster.firefighters.forEach((f) => disposeHierarchy(f.root));
-        st.hoseMeshes.forEach((h) => disposeHierarchy(h));
+
+        if (st.wildlife) {
+          st.wildlife.all.forEach((w) => group.remove(w.root));
+          disposeWildlifeEnsemble(st.wildlife);
+        }
+        if (st.suv) {
+          group.remove(st.suv.root);
+          disposeVehicleAssembly(st.suv.root);
+        }
+        if (st.family) {
+          group.remove(
+            st.family.father.root,
+            st.family.mother.root,
+            st.family.son.root,
+            st.family.daughter.root
+          );
+          disposeHierarchy(st.family.father.root);
+          disposeHierarchy(st.family.mother.root);
+          disposeHierarchy(st.family.son.root);
+          disposeHierarchy(st.family.daughter.root);
+        }
+        if (st.emergency) {
+          const em = st.emergency;
+          group.remove(
+            em.truck1.root,
+            em.truck2.root,
+            em.heli.root,
+            ...(em.station ? [em.station.root] : []),
+            ...em.firefighters.map((f) => f.root),
+            ...em.hoseMeshes
+          );
+          disposeVehicleAssembly(em.truck1.root);
+          disposeVehicleAssembly(em.truck2.root);
+          disposeVehicleAssembly(em.heli.root);
+          if (em.station) disposeHierarchy(em.station.root);
+          em.firefighters.forEach((f) => disposeHierarchy(f.root));
+          em.hoseMeshes.forEach((h) => disposeHierarchy(h));
+          em.hoseMat.dispose();
+        }
       }
     };
   }, [status, forestReady, camera, gl, scene]);
@@ -643,8 +686,8 @@ export const CinematicDirector: React.FC = () => {
     const store = useCinematicStore.getState();
     if (store.status !== 'PLAYING') return;
 
-    // Gate cinematic timeline cleanly until Worker/incremental forest prerequisites are ready
-    if (useForestInitStore.getState().phase !== 'ready') {
+    // Gate cinematic timeline cleanly until Worker/incremental forest AND Wave 1 stage assets are ready
+    if (useForestInitStore.getState().phase !== 'ready' || !wave1ReadyRef.current) {
       const initPose = evaluateCinematicCamera(0);
       camera.position.set(...initPose.pos);
       camera.lookAt(...initPose.target);
@@ -679,6 +722,10 @@ export const CinematicDirector: React.FC = () => {
     lastElapsedRef.current = t;
     const story = evaluateCinematicStory(t);
     storyRef.current = story;
+
+    // Trigger lazy Wave 2 / Wave 3 loading ahead of Act 2 / Act 6 appearance
+    if (t >= 10.0) wave2TriggerRef.current?.();
+    if (t >= 110.0) wave3TriggerRef.current?.();
 
     // 0. Synchronize Real FireSimulationEngine (Web Worker in live playback, deterministic scrub on seek)
     if (jumpDetected) {
@@ -780,7 +827,8 @@ export const CinematicDirector: React.FC = () => {
       return;
     }
 
-    const { camp, fleet, roster, station, wildlife, hoseMeshes } = stage;
+    const { camp, wildlife, family, suv, emergency } = stage;
+    const station = emergency?.station ?? null;
 
     if (station) {
       station.towerBeaconMat.emissiveIntensity = story.stationDispatchActive
@@ -869,566 +917,568 @@ export const CinematicDirector: React.FC = () => {
 
     // 5. Realistic Multi-Stage Family Characters & Belongings Carrying
     const famVis = story.familyAlpha > 0.02;
-    roster.father.root.visible = famVis;
-    roster.mother.root.visible = famVis;
-    roster.son.root.visible = famVis;
-    roster.daughter.root.visible = famVis;
-
     const dep = story.familyDepartureT;
+    if (family) {
+      family.father.root.visible = famVis;
+      family.mother.root.visible = famVis;
+      family.son.root.visible = famVis;
+      family.daughter.root.visible = famVis;
 
-    const attachPropToSocket = (
-      prop: Group,
-      targetParent: Object3D,
-      lx: number,
-      ly: number,
-      lz: number,
-      rx = 0,
-      ry = 0,
-      rz = 0
-    ) => {
-      if (prop.parent !== targetParent) {
-        targetParent.add(prop);
-      }
-      prop.position.set(lx, ly, lz);
-      prop.rotation.set(rx, ry, rz);
-      prop.scale.setScalar(1);
-    };
-
-    const attachHangingPropToHand = (
-      prop: Group,
-      handMount: Object3D,
-      carrierRoot: Object3D,
-      dropY: number,
-      outwardX: number
-    ) => {
-      if (prop.parent !== camp.root) {
-        camp.root.add(prop);
-      }
-      carrierRoot.updateMatrixWorld(true);
-      handMount.getWorldPosition(scratchHandPos);
-      scratchRightVec.set(-1, 0, 0).applyQuaternion(carrierRoot.quaternion);
-      scratchRightVec.y = 0;
-      if (scratchRightVec.lengthSq() > 1e-5) scratchRightVec.normalize();
-      scratchFwdVec.set(0, 0, 1).applyQuaternion(carrierRoot.quaternion);
-      const carrierYaw = Math.atan2(scratchFwdVec.x, scratchFwdVec.z);
-      // Hang the prop by its handle: its top edge sits in the fist instead
-      // of a fixed drop that left it floating below the hand.
-      if (prop.userData.handleTop === undefined) {
-        prop.rotation.set(0, 0, 0);
-        prop.position.set(0, 0, 0);
-        prop.updateMatrixWorld(true);
-        const box = new Box3().setFromObject(prop);
-        const base = new Vector3();
-        prop.getWorldPosition(base);
-        prop.userData.handleTop = Number.isFinite(box.max.y) ? box.max.y - base.y : dropY;
-      }
-      const handleTop = prop.userData.handleTop as number;
-      prop.position.set(
-        scratchHandPos.x + scratchRightVec.x * outwardX * 0.25,
-        scratchHandPos.y - handleTop + 0.03,
-        scratchHandPos.z + scratchRightVec.z * outwardX * 0.25
-      );
-      prop.rotation.set(0, carrierYaw + Math.PI / 2, 0);
-      prop.scale.setScalar(1);
-    };
-
-    if (famVis) {
-      const matX = PICNIC_CENTER_X + 0.72;
-      const matZ = PICNIC_CENTER_Z + 0.95;
-      const coolerX = camp.tablePos[0] + 0.95;
-      const coolerZ = camp.tablePos[2] + 0.52;
-      const basketHomeX = matX - 0.55;
-      const basketHomeZ = matZ - 0.25;
-      const packX = matX + 0.82;
-      const packZ = matZ + 0.4;
-      const smallPackX = camp.tablePos[0] - 0.52;
-      const smallPackZ = camp.tablePos[2] + 0.62;
-
-      const nav = evaluateFamilyNavigation(t, story, camp.chairSeatPositions[0]);
-
-      const applyCharacterNav = (
-        rig: typeof roster.father,
-        n: (typeof nav)['father']
+      const attachPropToSocket = (
+        prop: Group,
+        targetParent: Object3D,
+        lx: number,
+        ly: number,
+        lz: number,
+        rx = 0,
+        ry = 0,
+        rz = 0
       ) => {
-        const y = sampleTerrainHeight(n.x, n.z);
-        rig.root.position.set(n.x, y, n.z);
-        rig.root.lookAt(n.lookX, y, n.lookZ);
-        const isWalkingPose = n.pose === 'walk' || n.pose === 'carry_walk';
-        animateHumanRig(rig, n.pose, n.stridePhase, n.reach, n.gaitBlend, isWalkingPose);
-        if (isWalkingPose && n.speedMps > 0.25) {
-          cues.familyWalkingCount = (cues.familyWalkingCount ?? 0) + 1;
+        if (prop.parent !== targetParent) {
+          targetParent.add(prop);
         }
-        if (n.pose === 'cleanup_reach') {
-          cues.picnicHandling = true;
-        }
+        prop.position.set(lx, ly, lz);
+        prop.rotation.set(rx, ry, rz);
+        prop.scale.setScalar(1);
       };
 
-      applyCharacterNav(roster.father, nav.father);
-      camp.coolerGroup.visible = dep < 0.88;
-      if (nav.father.carryProp) {
-        attachHangingPropToHand(camp.coolerGroup, roster.father.handMountR, roster.father.root, 0.42, 0.11);
-      } else {
-        attachPropToSocket(
-          camp.coolerGroup,
-          camp.root,
-          coolerX,
-          sampleTerrainHeight(coolerX, coolerZ),
-          coolerZ
+      const attachHangingPropToHand = (
+        prop: Group,
+        handMount: Object3D,
+        carrierRoot: Object3D,
+        dropY: number,
+        outwardX: number
+      ) => {
+        if (prop.parent !== camp.root) {
+          camp.root.add(prop);
+        }
+        carrierRoot.updateMatrixWorld(true);
+        handMount.getWorldPosition(scratchHandPos);
+        scratchRightVec.set(-1, 0, 0).applyQuaternion(carrierRoot.quaternion);
+        scratchRightVec.y = 0;
+        if (scratchRightVec.lengthSq() > 1e-5) scratchRightVec.normalize();
+        scratchFwdVec.set(0, 0, 1).applyQuaternion(carrierRoot.quaternion);
+        const carrierYaw = Math.atan2(scratchFwdVec.x, scratchFwdVec.z);
+        if (prop.userData.handleTop === undefined) {
+          prop.rotation.set(0, 0, 0);
+          prop.position.set(0, 0, 0);
+          prop.updateMatrixWorld(true);
+          const box = new Box3().setFromObject(prop);
+          const base = new Vector3();
+          prop.getWorldPosition(base);
+          prop.userData.handleTop = Number.isFinite(box.max.y) ? box.max.y - base.y : dropY;
+        }
+        const handleTop = prop.userData.handleTop as number;
+        prop.position.set(
+          scratchHandPos.x + scratchRightVec.x * outwardX * 0.25,
+          scratchHandPos.y - handleTop + 0.03,
+          scratchHandPos.z + scratchRightVec.z * outwardX * 0.25
         );
-      }
+        prop.rotation.set(0, carrierYaw + Math.PI / 2, 0);
+        prop.scale.setScalar(1);
+      };
 
-      applyCharacterNav(roster.mother, nav.mother);
-      camp.basketGroup.visible = dep < 0.88;
-      if (nav.mother.carryProp) {
-        attachHangingPropToHand(camp.basketGroup, roster.mother.handMountR, roster.mother.root, 0.40, 0.10);
-      } else {
-        attachPropToSocket(
-          camp.basketGroup,
-          camp.root,
-          basketHomeX,
-          sampleTerrainHeight(basketHomeX, basketHomeZ),
-          basketHomeZ
-        );
-      }
+      if (famVis) {
+        const matX = PICNIC_CENTER_X + 0.72;
+        const matZ = PICNIC_CENTER_Z + 0.95;
+        const coolerX = camp.tablePos[0] + 0.95;
+        const coolerZ = camp.tablePos[2] + 0.52;
+        const basketHomeX = matX - 0.55;
+        const basketHomeZ = matZ - 0.25;
+        const packX = matX + 0.82;
+        const packZ = matZ + 0.4;
+        const smallPackX = camp.tablePos[0] - 0.52;
+        const smallPackZ = camp.tablePos[2] + 0.62;
 
-      applyCharacterNav(roster.son, nav.son);
-      camp.backpackGroup.visible = dep < 0.88;
-      if (nav.son.carryProp) {
-        attachPropToSocket(camp.backpackGroup, roster.son.backMount, 0, -0.22, -0.17, 0, Math.PI, 0);
-      } else {
-        attachPropToSocket(
-          camp.backpackGroup,
-          camp.root,
-          packX,
-          sampleTerrainHeight(packX, packZ),
-          packZ,
-          0,
-          -0.65,
-          0
-        );
-      }
+        const nav = evaluateFamilyNavigation(t, story, camp.chairSeatPositions[0]);
 
-      applyCharacterNav(roster.daughter, nav.daughter);
-      camp.backpackSmallGroup.visible = dep < 0.88;
-      if (nav.daughter.carryProp) {
-        attachPropToSocket(camp.backpackSmallGroup, roster.daughter.backMount, 0, -0.18, -0.15, 0, Math.PI, 0);
+        const applyCharacterNav = (
+          rig: typeof family.father,
+          n: (typeof nav)['father']
+        ) => {
+          const y = sampleTerrainHeight(n.x, n.z);
+          rig.root.position.set(n.x, y, n.z);
+          rig.root.lookAt(n.lookX, y, n.lookZ);
+          const isWalkingPose = n.pose === 'walk' || n.pose === 'carry_walk';
+          animateHumanRig(rig, n.pose, n.stridePhase, n.reach, n.gaitBlend, isWalkingPose);
+          if (isWalkingPose && n.speedMps > 0.25) {
+            cues.familyWalkingCount = (cues.familyWalkingCount ?? 0) + 1;
+          }
+          if (n.pose === 'cleanup_reach') {
+            cues.picnicHandling = true;
+          }
+        };
+
+        applyCharacterNav(family.father, nav.father);
+        camp.coolerGroup.visible = dep < 0.88;
+        if (nav.father.carryProp) {
+          attachHangingPropToHand(camp.coolerGroup, family.father.handMountR, family.father.root, 0.42, 0.11);
+        } else {
+          attachPropToSocket(
+            camp.coolerGroup,
+            camp.root,
+            coolerX,
+            sampleTerrainHeight(coolerX, coolerZ),
+            coolerZ
+          );
+        }
+
+        applyCharacterNav(family.mother, nav.mother);
+        camp.basketGroup.visible = dep < 0.88;
+        if (nav.mother.carryProp) {
+          attachHangingPropToHand(camp.basketGroup, family.mother.handMountR, family.mother.root, 0.40, 0.10);
+        } else {
+          attachPropToSocket(
+            camp.basketGroup,
+            camp.root,
+            basketHomeX,
+            sampleTerrainHeight(basketHomeX, basketHomeZ),
+            basketHomeZ
+          );
+        }
+
+        applyCharacterNav(family.son, nav.son);
+        camp.backpackGroup.visible = dep < 0.88;
+        if (nav.son.carryProp) {
+          attachPropToSocket(camp.backpackGroup, family.son.backMount, 0, -0.22, -0.17, 0, Math.PI, 0);
+        } else {
+          attachPropToSocket(
+            camp.backpackGroup,
+            camp.root,
+            packX,
+            sampleTerrainHeight(packX, packZ),
+            packZ,
+            0,
+            -0.65,
+            0
+          );
+        }
+
+        applyCharacterNav(family.daughter, nav.daughter);
+        camp.backpackSmallGroup.visible = dep < 0.88;
+        if (nav.daughter.carryProp) {
+          attachPropToSocket(camp.backpackSmallGroup, family.daughter.backMount, 0, -0.18, -0.15, 0, Math.PI, 0);
+        } else {
+          attachPropToSocket(
+            camp.backpackSmallGroup,
+            camp.root,
+            smallPackX,
+            sampleTerrainHeight(smallPackX, smallPackZ),
+            smallPackZ,
+            0,
+            0.45,
+            0
+          );
+        }
       } else {
-        attachPropToSocket(
-          camp.backpackSmallGroup,
-          camp.root,
-          smallPackX,
-          sampleTerrainHeight(smallPackX, smallPackZ),
-          smallPackZ,
-          0,
-          0.45,
-          0
-        );
+        if (camp.coolerGroup.parent !== camp.root) camp.root.add(camp.coolerGroup);
+        if (camp.basketGroup.parent !== camp.root) camp.root.add(camp.basketGroup);
+        if (camp.backpackGroup.parent !== camp.root) camp.root.add(camp.backpackGroup);
+        if (camp.backpackSmallGroup.parent !== camp.root) camp.root.add(camp.backpackSmallGroup);
+        camp.coolerGroup.visible = false;
+        camp.basketGroup.visible = false;
+        camp.backpackGroup.visible = false;
+        camp.backpackSmallGroup.visible = false;
       }
-    } else {
-      if (camp.coolerGroup.parent !== camp.root) camp.root.add(camp.coolerGroup);
-      if (camp.basketGroup.parent !== camp.root) camp.root.add(camp.basketGroup);
-      if (camp.backpackGroup.parent !== camp.root) camp.root.add(camp.backpackGroup);
-      if (camp.backpackSmallGroup.parent !== camp.root) camp.root.add(camp.backpackSmallGroup);
-      camp.coolerGroup.visible = false;
-      camp.basketGroup.visible = false;
-      camp.backpackGroup.visible = false;
-      camp.backpackSmallGroup.visible = false;
     }
 
     // 6. Family SUV Arrival, Parking, Doors/Tailgate & 3-Point K-Turn Departure
-    fleet.suv.root.visible = story.suvVisible;
-    if (story.suvVisible) {
-      let p: Vector3;
-      let pAhead: Vector3;
-      let pNextTurn: Vector3;
-      let moving = false;
-      let rollSign = 1;
-      let steerOverride: number | null = null;
+    if (suv) {
+      suv.root.visible = story.suvVisible;
+      if (story.suvVisible) {
+        let p: Vector3;
+        let pAhead: Vector3;
+        let pNextTurn: Vector3;
+        let moving = false;
+        let rollSign = 1;
+        let steerOverride: number | null = null;
 
-      if (story.carDepartureT > 0.002) {
-        const depT = story.carDepartureT;
-        if (depT < 0.36) {
-          // Phase A: Smooth reverse arc backing to K-turn apex while steering tail right -> nose swings left
-          const uRev = smooth(depT / 0.36);
-          p = suvReverseCurve.getPoint(uRev);
-          const pRevAhead = suvReverseCurve.getPoint(Math.min(1, uRev + 0.03));
-          const pRevPrev = suvReverseCurve.getPoint(Math.max(0, uRev - 0.03));
-          const tangentVec = uRev < 0.96
-            ? scratchAheadOut.subVectors(pRevAhead, p)
-            : scratchAheadOut.subVectors(p, pRevPrev);
-          pAhead = scratchDir1.copy(p).sub(tangentVec);
-          pNextTurn = pAhead;
-          moving = true;
-          rollSign = -1;
-          steerOverride = lerp(-0.28, -0.36, Math.sin(uRev * Math.PI * 0.5));
-        } else if (depT < 0.43) {
-          // Phase B: Brief gear-shift stop at K-turn apex counter-steering wheels left for exit drive
-          const shiftU = smooth((depT - 0.36) / 0.07);
-          p = suvReverseCurve.getPoint(1);
-          const pRevPrev = suvReverseCurve.getPoint(0.97);
-          pAhead = scratchAheadOut.copy(p).multiplyScalar(2).sub(pRevPrev);
-          pNextTurn = pAhead;
-          moving = false;
-          steerOverride = lerp(-0.36, 0.36, shiftU);
-        } else {
-          // Phase C: Smooth forward exit acceleration down dirt forest track
-          const uFwd = Math.pow((depT - 0.43) / 0.57, 1.35);
-          p = suvExitCurve.getPoint(uFwd);
-          pAhead = suvExitCurve.getPoint(Math.min(1, uFwd + 0.025));
-          pNextTurn = suvExitCurve.getPoint(Math.min(1, uFwd + 0.07));
+        if (story.carDepartureT > 0.002) {
+          const depT = story.carDepartureT;
+          if (depT < 0.36) {
+            const uRev = smooth(depT / 0.36);
+            p = suvReverseCurve.getPoint(uRev);
+            const pRevAhead = suvReverseCurve.getPoint(Math.min(1, uRev + 0.03));
+            const pRevPrev = suvReverseCurve.getPoint(Math.max(0, uRev - 0.03));
+            const tangentVec = uRev < 0.96
+              ? scratchAheadOut.subVectors(pRevAhead, p)
+              : scratchAheadOut.subVectors(p, pRevPrev);
+            pAhead = scratchDir1.copy(p).sub(tangentVec);
+            pNextTurn = pAhead;
+            moving = true;
+            rollSign = -1;
+            steerOverride = lerp(-0.28, -0.36, Math.sin(uRev * Math.PI * 0.5));
+          } else if (depT < 0.43) {
+            const shiftU = smooth((depT - 0.36) / 0.07);
+            p = suvReverseCurve.getPoint(1);
+            const pRevPrev = suvReverseCurve.getPoint(0.97);
+            pAhead = scratchAheadOut.copy(p).multiplyScalar(2).sub(pRevPrev);
+            pNextTurn = pAhead;
+            moving = false;
+            steerOverride = lerp(-0.36, 0.36, shiftU);
+          } else {
+            const uFwd = Math.pow((depT - 0.43) / 0.57, 1.35);
+            p = suvExitCurve.getPoint(uFwd);
+            pAhead = suvExitCurve.getPoint(Math.min(1, uFwd + 0.025));
+            pNextTurn = suvExitCurve.getPoint(Math.min(1, uFwd + 0.07));
+            moving = true;
+            rollSign = 1;
+          }
+        } else if (story.carArrivalT < 0.998) {
+          const uIn = smooth(story.carArrivalT);
+          p = suvArriveCurve.getPoint(uIn);
+          pAhead = suvArriveCurve.getPoint(Math.min(1, uIn + 0.02));
+          pNextTurn = suvArriveCurve.getPoint(Math.min(1, uIn + 0.06));
           moving = true;
           rollSign = 1;
+        } else {
+          p = suvReverseCurve.getPoint(0);
+          const pBack = suvReverseCurve.getPoint(0.03);
+          pAhead = scratchAheadOut.copy(p).multiplyScalar(2).sub(pBack);
+          pNextTurn = pAhead;
         }
-      } else if (story.carArrivalT < 0.998) {
-        const uIn = smooth(story.carArrivalT);
-        p = suvArriveCurve.getPoint(uIn);
-        pAhead = suvArriveCurve.getPoint(Math.min(1, uIn + 0.02));
-        pNextTurn = suvArriveCurve.getPoint(Math.min(1, uIn + 0.06));
-        moving = true;
-        rollSign = 1;
-      } else {
-        // Parked facing North-Northeast along arrival heading — seamlessly matches reverse start!
-        p = suvReverseCurve.getPoint(0);
-        const pBack = suvReverseCurve.getPoint(0.03);
-        pAhead = scratchAheadOut.copy(p).multiplyScalar(2).sub(pBack);
-        pNextTurn = pAhead;
-      }
 
-      p.y = sampleTerrainHeight(p.x, p.z);
-      fleet.suv.root.position.copy(p);
-      fleet.suv.root.lookAt(pAhead.x, sampleTerrainHeight(pAhead.x, pAhead.z), pAhead.z);
+        p.y = sampleTerrainHeight(p.x, p.z);
+        suv.root.position.copy(p);
+        suv.root.lookAt(pAhead.x, sampleTerrainHeight(pAhead.x, pAhead.z), pAhead.z);
 
-      let steerYaw = 0;
-      if (steerOverride !== null) {
-        steerYaw = steerOverride;
-      } else if (moving) {
-        const dir1 = scratchDir1.subVectors(pAhead, p).normalize();
-        const dir2 = scratchDir2.subVectors(pNextTurn, pAhead).normalize();
-        steerYaw = Math.max(-0.38, Math.min(0.38, (dir1.x * dir2.z - dir1.z * dir2.x) * -3.5));
-      }
-      for (const pivot of fleet.suv.frontSteerPivots) {
-        pivot.rotation.y = steerYaw;
-      }
-
-      if (prevCarPosRef.current) {
-        const dist = p.distanceTo(prevCarPosRef.current);
-        if (dist < 4.0) {
-          carRollAngleRef.current += (dist / fleet.suv.wheelRadius) * rollSign;
-          if (!jumpDetected && moving) {
-            cues.suvSpeedMps = dist / frameDt;
-          }
+        let steerYaw = 0;
+        if (steerOverride !== null) {
+          steerYaw = steerOverride;
+        } else if (moving) {
+          const dir1 = scratchDir1.subVectors(pAhead, p).normalize();
+          const dir2 = scratchDir2.subVectors(pNextTurn, pAhead).normalize();
+          steerYaw = Math.max(-0.38, Math.min(0.38, (dir1.x * dir2.z - dir1.z * dir2.x) * -3.5));
         }
-      } else {
-        prevCarPosRef.current = new Vector3();
-      }
-      prevCarPosRef.current.copy(p);
-      for (const wg of fleet.suv.wheelRollGroups) {
-        wg.rotation.x = carRollAngleRef.current;
-      }
-
-      const doorSwing = 0.88 * story.suvDoorsOpenT;
-      if (fleet.suv.doorPivots.fl) fleet.suv.doorPivots.fl.rotation.y = doorSwing;
-      if (fleet.suv.doorPivots.rl) fleet.suv.doorPivots.rl.rotation.y = doorSwing;
-      if (fleet.suv.doorPivots.fr) fleet.suv.doorPivots.fr.rotation.y = -doorSwing;
-      if (fleet.suv.doorPivots.rr) fleet.suv.doorPivots.rr.rotation.y = -doorSwing;
-      if (fleet.suv.tailgatePivot) fleet.suv.tailgatePivot.rotation.x = -1.12 * story.suvTailgateOpenT;
-
-      const boardingLights = t >= 73.0 && t < 76.2;
-      const drivingLights = moving;
-      fleet.suv.headLightMat.emissiveIntensity = drivingLights ? 2.1 : 0.2;
-      fleet.suv.tailLightMat.emissiveIntensity = boardingLights
-        ? 2.4
-        : drivingLights
-        ? 1.1
-        : 0.3;
-
-      const accelTilt =
-        story.carDepartureT > 0.01 && story.carDepartureT < 0.35
-          ? -0.025 * Math.sin((story.carDepartureT / 0.35) * Math.PI)
-          : 0;
-      fleet.suv.chassisTiltGroup.rotation.x = accelTilt;
-    }
-
-    // 7. Aerodynamic Firefighting Helicopter Flight (Mountain Helipad Origin), Spool & Empty-Tank Bucket
-    const heliPose = evaluateHelicopterPose(t);
-    fleet.heli.root.visible = heliPose.visible;
-    cues.heliRotorRPM = heliPose.visible ? heliPose.rotorRPMScale : 0;
-    if (heliPose.visible) {
-      const [hx, hy, hz] = heliPose.pos;
-      fleet.heli.root.position.set(hx, hy, hz);
-      fleet.heli.root.rotation.set(heliPose.pitch, heliPose.yaw, heliPose.roll);
-      heliPosRef.current.set(hx, hy, hz);
-      prevHeliPosRef.current.copy(heliPosRef.current);
-      heliSpeedRatioRef.current = heliPose.speedRatio;
-
-      fleet.heli.mainRotorPivot.rotation.y += delta * 28 * heliPose.rotorRPMScale;
-      fleet.heli.tailRotorPivot.rotation.x += delta * 54 * heliPose.rotorRPMScale;
-
-      // Bambi bucket drains cleanly during drop [162.0..165.6s] and remains visibly empty afterward
-      const wsObj = fleet.heli.waterSurfaceObj;
-      if (wsObj) {
-        wsObj.visible = story.bucketFillLevel > 0.02;
-        wsObj.position.y = lerp(
-          fleet.heli.waterFullY - 0.55,
-          fleet.heli.waterFullY,
-          story.bucketFillLevel
-        );
-        const surfScale = Math.max(0.28, Math.sqrt(story.bucketFillLevel));
-        wsObj.scale.set(surfScale, 1, surfScale);
-      }
-      const dvObj = fleet.heli.dumpValveObj;
-      if (dvObj) {
-        const vs = 1 + story.dumpValveOpen * 0.22;
-        dvObj.scale.set(vs, 1 + story.dumpValveOpen * 0.42, vs);
-      }
-
-      // Pendulum cable bucket hangs still on helipad and lags aerodynamically in flight
-      fleet.heli.bucketRigGroup.rotation.x =
-        -heliPose.pitch * 0.85 -
-        heliSpeedRatioRef.current * 0.22 +
-        Math.sin(t * 2.8) * 0.035 * heliPose.rotorRPMScale;
-      fleet.heli.bucketRigGroup.rotation.z = -heliPose.roll * 0.55;
-
-      // Dispatch 3 staggered live aerial drops targeting actual active fire clusters
-      if (story.waterDropT > 0.01 && !jumpDetected) {
-        const dropThresholds = [0.22, 0.5, 0.78];
-        const nextDropIdx = heliDropCountRef.current;
-        if (nextDropIdx < dropThresholds.length && story.waterDropT >= dropThresholds[nextDropIdx]) {
-          heliDropCountRef.current = nextDropIdx + 1;
-          const simStore = useSimulationStore.getState();
-          const cluster =
-            fireRuntimeState.clusters[
-              nextDropIdx % Math.max(1, fireRuntimeState.clusters.length)
-            ];
-          const dropX = cluster ? cluster.worldX : hx;
-          const dropZ = cluster ? cluster.worldZ : hz;
-          const g = worldToGrid(dropX, dropZ);
-          simStore.enqueueWaterSuppress(g.col, g.row, 5, 0.94);
-          fireRuntimeState.pushWaterBurst(dropX, sampleTerrainHeight(dropX, dropZ), dropZ, 12.0);
+        for (const pivot of suv.frontSteerPivots) {
+          pivot.rotation.y = steerYaw;
         }
-      }
-    }
 
-    // 8. Euro Fire Engine Convoy Driving, Cab Doors & Ground Crew Hose Deployment
-    const trucksVisible = t >= 144.0 && t < 194.0;
-    fleet.truck1.root.visible = trucksVisible;
-    fleet.truck2.root.visible = trucksVisible;
-
-    if (trucksVisible) {
-      // Smooth braking deceleration into parking zone
-      const easeBrake = 1 - Math.pow(1 - story.truckArrivalT, 2.1);
-
-      const p1 = truck1RoadCurve.getPoint(easeBrake);
-      const a1 = truck1RoadCurve.getPoint(Math.min(1, easeBrake + 0.02));
-      p1.y = sampleTerrainHeight(p1.x, p1.z);
-      fleet.truck1.root.position.copy(p1);
-      fleet.truck1.root.lookAt(a1.x, sampleTerrainHeight(a1.x, a1.z), a1.z);
-
-      const t2Frac = Math.max(0, easeBrake * 0.96);
-      const p2 = truck2RoadCurve.getPoint(t2Frac);
-      const a2 = truck2RoadCurve.getPoint(Math.min(1, t2Frac + 0.02));
-      p2.y = sampleTerrainHeight(p2.x, p2.z);
-      fleet.truck2.root.position.copy(p2);
-      fleet.truck2.root.lookAt(a2.x, sampleTerrainHeight(a2.x, a2.z), a2.z);
-
-      // Physical tire spin matched to distance traveled
-      const updateTruckRoll = (idx: 0 | 1, curPos: Vector3, wheels: Object3D[], r: number) => {
-        const prev = prevTruckPosRef.current[idx];
-        if (prev) {
-          const d = curPos.distanceTo(prev);
-          if (d < 4.0) {
-            truckRollAngleRef.current[idx] += d / r;
-            if (idx === 0 && !jumpDetected) {
-              cues.truckSpeedMps = d / frameDt;
+        if (prevCarPosRef.current) {
+          const dist = p.distanceTo(prevCarPosRef.current);
+          if (dist < 4.0) {
+            carRollAngleRef.current += (dist / suv.wheelRadius) * rollSign;
+            if (!jumpDetected && moving) {
+              cues.suvSpeedMps = dist / frameDt;
             }
           }
         } else {
-          prevTruckPosRef.current[idx] = new Vector3();
+          prevCarPosRef.current = new Vector3();
         }
-        prevTruckPosRef.current[idx]!.copy(curPos);
-        wheels.forEach((w) => {
-          w.rotation.x = truckRollAngleRef.current[idx];
-        });
-      };
-      updateTruckRoll(0, p1, fleet.truck1.wheels, fleet.truck1.wheelRadius);
-      updateTruckRoll(1, p2, fleet.truck2.wheels, fleet.truck2.wheelRadius);
-
-      const truckDoorSwing = 0.95 * story.truckDoorsOpenT;
-      for (const tr of [fleet.truck1, fleet.truck2]) {
-        if (tr.doorPivots.fl) tr.doorPivots.fl.rotation.y = truckDoorSwing;
-        if (tr.doorPivots.rl) tr.doorPivots.rl.rotation.y = truckDoorSwing;
-        if (tr.doorPivots.fr) tr.doorPivots.fr.rotation.y = -truckDoorSwing;
-        if (tr.doorPivots.rr) tr.doorPivots.rr.rotation.y = -truckDoorSwing;
-      }
-
-      const strobe = Math.sin(t * 14) > 0;
-      fleet.truck1.beaconRedMat.emissiveIntensity = strobe ? 2.4 : 0.2;
-      fleet.truck1.beaconBlueMat.emissiveIntensity = strobe ? 0.2 : 2.4;
-      fleet.truck2.beaconRedMat.emissiveIntensity = strobe ? 0.2 : 2.4;
-      fleet.truck2.beaconBlueMat.emissiveIntensity = strobe ? 2.4 : 0.2;
-
-      if (scenePointLights.beaconLight) {
-        scenePointLights.beaconLight.position.set(p1.x, p1.y + 4.2, p1.z);
-        scenePointLights.beaconLight.color.set(strobe ? '#ef4444' : '#3b82f6');
-        scenePointLights.beaconLight.intensity = 4.8;
-      }
-    } else if (scenePointLights.beaconLight) {
-      scenePointLights.beaconLight.intensity = 0;
-    }
-
-    // 9. Rigged Firefighters Sprinting Out from BOTH Engines -> Hoses -> Inspect -> Board Back
-    const crewsVis = story.groundCrewsActive;
-    const crewStartSpots: Array<[number, number]> = [
-      [-10.2, 102.2], // Exits Truck 1
-      [-10.8, 104.2], // Exits Truck 1
-      [-12.0, 108.4], // Exits Truck 2
-    ];
-    const crewFinalSpots: Array<[number, number]> = [
-      [-2.5, 93.8],
-      [-0.2, 94.8],
-      [-4.4, 96.5],
-    ];
-    const sprayTargets: Array<[number, number]> = [
-      [10.5, 80.5],
-      [14.0, 77.5],
-      [17.5, 81.5],
-    ];
-
-    // Show hoses ONLY when firefighters have arrived on the line & before mop-up inspection
-    hoseMeshes.forEach((h) => {
-      h.visible = crewsVis && story.crewAdvanceT >= 0.94 && story.crewInspectT < 0.15;
-    });
-
-    if (crewsVis && story.hoseStreamLevel > 0.25 && !jumpDetected && t - lastHoseSuppressRef.current > 0.45) {
-      lastHoseSuppressRef.current = t;
-      const simStore = useSimulationStore.getState();
-      const liveClusters = fireRuntimeState.clusters.slice(0, 3);
-      if (liveClusters.length > 0) {
-        for (const c of liveClusters) {
-          const g = worldToGrid(c.worldX, c.worldZ);
-          simStore.enqueueWaterSuppress(g.col, g.row, 4, 0.85);
-          fireRuntimeState.pushWaterBurst(c.worldX, sampleTerrainHeight(c.worldX, c.worldZ), c.worldZ, 5.5);
+        prevCarPosRef.current.copy(p);
+        for (const wg of suv.wheelRollGroups) {
+          wg.rotation.x = carRollAngleRef.current;
         }
-      } else {
-        for (const [tx, tz] of sprayTargets) {
-          const g = worldToGrid(tx, tz);
-          simStore.enqueueWaterSuppress(g.col, g.row, 3, 0.65);
-          fireRuntimeState.pushWaterBurst(tx, sampleTerrainHeight(tx, tz), tz, 4.5);
-        }
+
+        const doorSwing = 0.88 * story.suvDoorsOpenT;
+        if (suv.doorPivots.fl) suv.doorPivots.fl.rotation.y = doorSwing;
+        if (suv.doorPivots.rl) suv.doorPivots.rl.rotation.y = doorSwing;
+        if (suv.doorPivots.fr) suv.doorPivots.fr.rotation.y = -doorSwing;
+        if (suv.doorPivots.rr) suv.doorPivots.rr.rotation.y = -doorSwing;
+        if (suv.tailgatePivot) suv.tailgatePivot.rotation.x = -1.12 * story.suvTailgateOpenT;
+
+        const boardingLights = t >= 73.0 && t < 76.2;
+        const drivingLights = moving;
+        suv.headLightMat.emissiveIntensity = drivingLights ? 2.1 : 0.2;
+        suv.tailLightMat.emissiveIntensity = boardingLights
+          ? 2.4
+          : drivingLights
+          ? 1.1
+          : 0.3;
+
+        const accelTilt =
+          story.carDepartureT > 0.01 && story.carDepartureT < 0.35
+            ? -0.025 * Math.sin((story.carDepartureT / 0.35) * Math.PI)
+            : 0;
+        suv.chassisTiltGroup.rotation.x = accelTilt;
       }
     }
 
-    roster.firefighters.forEach((ff, idx) => {
-      ff.root.visible = crewsVis;
-      if (!crewsVis) {
-        prevFfPosRef.current[idx] = null;
-        return;
-      }
+    // 7–9. Emergency Response Fleet, Helicopter & Firefighters (Wave 3)
+    const heliPose = evaluateHelicopterPose(t);
+    cues.heliRotorRPM = emergency && heliPose.visible ? heliPose.rotorRPMScale : 0;
 
-      const advRaw = Math.max(0, Math.min(1, (t - 154.4) / 8.0));
-      const inspRaw = Math.max(0, Math.min(1, (t - 175.6) / 4.2));
-      const boardRaw = Math.max(0, Math.min(1, (t - 180.0) / 8.6));
-      const trap = (u: number, e = 0.14) => {
-        const v = 1 / (1 - e);
-        if (u <= e) {
-          const s = u / e;
-          return v * e * (s * s * s - 0.5 * s * s * s * s);
+    if (emergency) {
+      const { heli, truck1, truck2, firefighters, hoseMeshes } = emergency;
+      heli.root.visible = heliPose.visible;
+      if (heliPose.visible) {
+        const [hx, hy, hz] = heliPose.pos;
+        heli.root.position.set(hx, hy, hz);
+        heli.root.rotation.set(heliPose.pitch, heliPose.yaw, heliPose.roll);
+        heliPosRef.current.set(hx, hy, hz);
+        prevHeliPosRef.current.copy(heliPosRef.current);
+        heliSpeedRatioRef.current = heliPose.speedRatio;
+
+        heli.mainRotorPivot.rotation.y += delta * 28 * heliPose.rotorRPMScale;
+        heli.tailRotorPivot.rotation.x += delta * 54 * heliPose.rotorRPMScale;
+
+        const wsObj = heli.waterSurfaceObj;
+        if (wsObj) {
+          wsObj.visible = story.bucketFillLevel > 0.02;
+          wsObj.position.y = lerp(
+            heli.waterFullY - 0.55,
+            heli.waterFullY,
+            story.bucketFillLevel
+          );
+          const surfScale = Math.max(0.28, Math.sqrt(story.bucketFillLevel));
+          wsObj.scale.set(surfScale, 1, surfScale);
         }
-        if (u >= 1 - e) {
-          const s = (1 - u) / e;
-          return 1 - v * e * (s * s * s - 0.5 * s * s * s * s);
+        const dvObj = heli.dumpValveObj;
+        if (dvObj) {
+          const vs = 1 + story.dumpValveOpen * 0.22;
+          dvObj.scale.set(vs, 1 + story.dumpValveOpen * 0.42, vs);
         }
-        return v * (u - 0.5 * e);
-      };
-      const adv = trap(advRaw);
-      const insp = smooth(inspRaw);
-      const board = trap(boardRaw);
-      const [startX, startZ] = crewStartSpots[idx];
-      const [finalX, finalZ] = crewFinalSpots[idx];
-      const [tx, tz] = sprayTargets[idx];
-      const dirLen = Math.max(1, Math.hypot(tx - finalX, tz - finalZ));
-      const inspEndX = finalX + ((tx - finalX) / dirLen) * 1.6;
-      const inspEndZ = finalZ + ((tz - finalZ) / dirLen) * 1.6;
 
-      let fx: number;
-      let fz: number;
-      let lookX: number;
-      let lookZ: number;
-      let pose: 'firefighter_advance' | 'firefighter_hose' | 'inspect' | 'walk' | 'idle_watch';
+        heli.bucketRigGroup.rotation.x =
+          -heliPose.pitch * 0.85 -
+          heliSpeedRatioRef.current * 0.22 +
+          Math.sin(t * 2.8) * 0.035 * heliPose.rotorRPMScale;
+        heli.bucketRigGroup.rotation.z = -heliPose.roll * 0.55;
 
-      if (boardRaw > 0.005) {
-        fx = lerp(inspEndX, startX, board);
-        fz = lerp(inspEndZ, startZ, board);
-        lookX = startX;
-        lookZ = startZ;
-        pose = boardRaw < 0.985 ? 'walk' : 'idle_watch';
-      } else {
-        const baseX = lerp(startX, finalX, adv);
-        const baseZ = lerp(startZ, finalZ, adv);
-        fx = lerp(baseX, inspEndX, insp);
-        fz = lerp(baseZ, inspEndZ, insp);
-        lookX = tx;
-        lookZ = tz;
-        pose =
-          advRaw < 0.96
-            ? 'firefighter_advance'
-            : inspRaw > 0.04 && inspRaw < 0.92
-            ? 'walk'
-            : inspRaw >= 0.92
-            ? 'inspect'
-            : 'firefighter_hose';
+        // Dispatch 3 staggered live aerial drops aligned with visual cascade + nearest live fire cluster
+        if (story.waterDropT > 0.01 && !jumpDetected) {
+          const dropThresholds = [0.22, 0.5, 0.78];
+          const nextDropIdx = heliDropCountRef.current;
+          if (nextDropIdx < dropThresholds.length && story.waterDropT >= dropThresholds[nextDropIdx]) {
+            heliDropCountRef.current = nextDropIdx + 1;
+            const simStore = useSimulationStore.getState();
+            const impactX = hx + CINEMATIC_WIND.x * 3.5;
+            const impactZ = hz + CINEMATIC_WIND.z * 3.5;
+            const impactGrid = worldToGrid(impactX, impactZ);
+            simStore.enqueueWaterSuppress(impactGrid.col, impactGrid.row, 5, 0.94);
+            fireRuntimeState.pushWaterBurst(
+              impactX,
+              sampleTerrainHeight(impactX, impactZ),
+              impactZ,
+              12.0
+            );
+
+            let nearestCluster: (typeof fireRuntimeState.clusters)[number] | null = null;
+            let nearestDistSq = 22 * 22;
+            for (const c of fireRuntimeState.clusters) {
+              const dSq = (c.worldX - impactX) ** 2 + (c.worldZ - impactZ) ** 2;
+              if (dSq < nearestDistSq) {
+                nearestDistSq = dSq;
+                nearestCluster = c;
+              }
+            }
+            if (nearestCluster) {
+              const cg = worldToGrid(nearestCluster.worldX, nearestCluster.worldZ);
+              simStore.enqueueWaterSuppress(cg.col, cg.row, 5, 0.94);
+            }
+          }
+        }
       }
 
-      const fy = sampleTerrainHeight(fx, fz);
-      const ty = sampleTerrainHeight(tx, tz) + 1.8;
+      // Euro Fire Engine Convoy Driving, Cab Doors & Ground Crew Hose Deployment
+      const trucksVisible = t >= 144.0 && t < 194.0;
+      truck1.root.visible = trucksVisible;
+      truck2.root.visible = trucksVisible;
 
-      const prevFf = prevFfPosRef.current[idx];
-      let ffSpeedMps = 0;
-      if (prevFf && !jumpDetected) {
-        const stepDist = Math.hypot(fx - prevFf[0], fz - prevFf[1]);
-        if (stepDist < 1.5) ffSpeedMps = stepDist / frameDt;
-      } else if (pose === 'firefighter_advance') {
-        ffSpeedMps = 1.9;
-      } else if (pose === 'walk') {
-        ffSpeedMps = 1.5;
+      if (trucksVisible) {
+        const easeBrake = 1 - Math.pow(1 - story.truckArrivalT, 2.1);
+
+        const p1 = truck1RoadCurve.getPoint(easeBrake);
+        const a1 = truck1RoadCurve.getPoint(Math.min(1, easeBrake + 0.02));
+        p1.y = sampleTerrainHeight(p1.x, p1.z);
+        truck1.root.position.copy(p1);
+        truck1.root.lookAt(a1.x, sampleTerrainHeight(a1.x, a1.z), a1.z);
+
+        const t2Frac = Math.max(0, easeBrake * 0.96);
+        const p2 = truck2RoadCurve.getPoint(t2Frac);
+        const a2 = truck2RoadCurve.getPoint(Math.min(1, t2Frac + 0.02));
+        p2.y = sampleTerrainHeight(p2.x, p2.z);
+        truck2.root.position.copy(p2);
+        truck2.root.lookAt(a2.x, sampleTerrainHeight(a2.x, a2.z), a2.z);
+
+        const updateTruckRoll = (idx: 0 | 1, curPos: Vector3, wheels: Object3D[], r: number) => {
+          const prev = prevTruckPosRef.current[idx];
+          if (prev) {
+            const d = curPos.distanceTo(prev);
+            if (d < 4.0) {
+              truckRollAngleRef.current[idx] += d / r;
+              if (idx === 0 && !jumpDetected) {
+                cues.truckSpeedMps = d / frameDt;
+              }
+            }
+          } else {
+            prevTruckPosRef.current[idx] = new Vector3();
+          }
+          prevTruckPosRef.current[idx]!.copy(curPos);
+          wheels.forEach((w) => {
+            w.rotation.x = truckRollAngleRef.current[idx];
+          });
+        };
+        updateTruckRoll(0, p1, truck1.wheels, truck1.wheelRadius);
+        updateTruckRoll(1, p2, truck2.wheels, truck2.wheelRadius);
+
+        const truckDoorSwing = 0.95 * story.truckDoorsOpenT;
+        for (const tr of [truck1, truck2]) {
+          if (tr.doorPivots.fl) tr.doorPivots.fl.rotation.y = truckDoorSwing;
+          if (tr.doorPivots.rl) tr.doorPivots.rl.rotation.y = truckDoorSwing;
+          if (tr.doorPivots.fr) tr.doorPivots.fr.rotation.y = -truckDoorSwing;
+          if (tr.doorPivots.rr) tr.doorPivots.rr.rotation.y = -truckDoorSwing;
+        }
+
+        const strobe = Math.sin(t * 14) > 0;
+        truck1.beaconRedMat.emissiveIntensity = strobe ? 2.4 : 0.2;
+        truck1.beaconBlueMat.emissiveIntensity = strobe ? 0.2 : 2.4;
+        truck2.beaconRedMat.emissiveIntensity = strobe ? 0.2 : 2.4;
+        truck2.beaconBlueMat.emissiveIntensity = strobe ? 2.4 : 0.2;
+
+        if (scenePointLights.beaconLight) {
+          scenePointLights.beaconLight.position.set(p1.x, p1.y + 4.2, p1.z);
+          scenePointLights.beaconLight.color.set(strobe ? '#ef4444' : '#3b82f6');
+          scenePointLights.beaconLight.intensity = 4.8;
+        }
+      } else if (scenePointLights.beaconLight) {
+        scenePointLights.beaconLight.intensity = 0;
       }
-      if (!prevFfPosRef.current[idx]) {
-        prevFfPosRef.current[idx] = [fx, fz];
-      } else {
-        prevFfPosRef.current[idx]![0] = fx;
-        prevFfPosRef.current[idx]![1] = fz;
+
+      const crewsVis = story.groundCrewsActive;
+
+      hoseMeshes.forEach((h) => {
+        h.visible = crewsVis && story.crewAdvanceT >= 0.94 && story.crewInspectT < 0.15;
+      });
+
+      if (crewsVis && story.hoseStreamLevel > 0.25 && !jumpDetected && t - lastHoseSuppressRef.current > 0.45) {
+        lastHoseSuppressRef.current = t;
+        const simStore = useSimulationStore.getState();
+        const liveClusters = fireRuntimeState.clusters.slice(0, 3);
+        if (liveClusters.length > 0) {
+          for (const c of liveClusters) {
+            const g = worldToGrid(c.worldX, c.worldZ);
+            simStore.enqueueWaterSuppress(g.col, g.row, 4, 0.85);
+            fireRuntimeState.pushWaterBurst(c.worldX, sampleTerrainHeight(c.worldX, c.worldZ), c.worldZ, 5.5);
+          }
+        } else {
+          for (const [tx, tz] of CREW_SPRAY_TARGETS) {
+            const g = worldToGrid(tx, tz);
+            simStore.enqueueWaterSuppress(g.col, g.row, 3, 0.65);
+            fireRuntimeState.pushWaterBurst(tx, sampleTerrainHeight(tx, tz), tz, 4.5);
+          }
+        }
       }
 
-      const advArcLen = Math.hypot(finalX - startX, finalZ - startZ);
-      const inspArcLen = Math.hypot(inspEndX - finalX, inspEndZ - finalZ);
-      const boardArcLen = Math.hypot(startX - inspEndX, startZ - inspEndZ);
-      const ffWalkRad =
-        idx * 0.55 +
-        adv * advArcLen * ((Math.PI * 2) / 1.72) +
-        insp * inspArcLen * ((Math.PI * 2) / 1.52) +
-        board * boardArcLen * ((Math.PI * 2) / 1.52);
+      firefighters.forEach((ff, idx) => {
+        ff.root.visible = crewsVis;
+        if (!crewsVis) {
+          prevFfPosRef.current[idx] = null;
+          return;
+        }
 
-      const isFfMoving = pose === 'firefighter_advance' || pose === 'walk';
-      const ffGaitBlend = isFfMoving ? smooth(ffSpeedMps / 0.75) : 0;
-      if (isFfMoving && ffSpeedMps > 0.25) {
-        cues.crewWalkingCount = (cues.crewWalkingCount ?? 0) + 1;
-      }
+        const advRaw = Math.max(0, Math.min(1, (t - 154.4) / 8.0));
+        const inspRaw = Math.max(0, Math.min(1, (t - 175.6) / 4.2));
+        const boardRaw = Math.max(0, Math.min(1, (t - 180.0) / 8.6));
+        const trap = (u: number, e = 0.14) => {
+          const v = 1 / (1 - e);
+          if (u <= e) {
+            const s = u / e;
+            return v * e * (s * s * s - 0.5 * s * s * s * s);
+          }
+          if (u >= 1 - e) {
+            const s = (1 - u) / e;
+            return 1 - v * e * (s * s * s - 0.5 * s * s * s * s);
+          }
+          return v * (u - 0.5 * e);
+        };
+        const adv = trap(advRaw);
+        const insp = smooth(inspRaw);
+        const board = trap(boardRaw);
+        const [startX, startZ] = CREW_START_SPOTS[idx];
+        const [finalX, finalZ] = CREW_FINAL_SPOTS[idx];
+        let [tx, tz] = CREW_SPRAY_TARGETS[idx];
+        if (story.hoseStreamLevel > 0.05 && fireRuntimeState.clusters.length > 0) {
+          const c = fireRuntimeState.clusters[idx % fireRuntimeState.clusters.length];
+          if (Math.hypot(c.worldX - finalX, c.worldZ - finalZ) <= 30.0) {
+            tx = c.worldX;
+            tz = c.worldZ;
+          }
+        }
+        const dirLen = Math.max(1, Math.hypot(tx - finalX, tz - finalZ));
+        const inspEndX = finalX + ((tx - finalX) / dirLen) * 1.6;
+        const inspEndZ = finalZ + ((tz - finalZ) / dirLen) * 1.6;
 
-      ff.root.position.set(fx, fy, fz);
-      ff.root.lookAt(lookX, fy, lookZ);
-      animateHumanRig(
-        ff,
-        pose,
-        isFfMoving ? ffWalkRad : t + idx * 0.4,
-        0,
-        ffGaitBlend,
-        isFfMoving
-      );
+        let fx: number;
+        let fz: number;
+        let lookX: number;
+        let lookZ: number;
+        let pose: 'firefighter_advance' | 'firefighter_hose' | 'inspect' | 'walk' | 'idle_watch';
 
-      ff.root.updateMatrixWorld(true);
-      (ff.nozzleTipSocket ?? ff.handMountR).getWorldPosition(hoseOriginsRef.current[idx]);
-      hoseTargetsRef.current[idx].set(tx, ty, tz);
-    });
+        if (boardRaw > 0.005) {
+          fx = lerp(inspEndX, startX, board);
+          fz = lerp(inspEndZ, startZ, board);
+          lookX = startX;
+          lookZ = startZ;
+          pose = boardRaw < 0.985 ? 'walk' : 'idle_watch';
+        } else {
+          const baseX = lerp(startX, finalX, adv);
+          const baseZ = lerp(startZ, finalZ, adv);
+          fx = lerp(baseX, inspEndX, insp);
+          fz = lerp(baseZ, inspEndZ, insp);
+          lookX = tx;
+          lookZ = tz;
+          pose =
+            advRaw < 0.96
+              ? 'firefighter_advance'
+              : inspRaw > 0.04 && inspRaw < 0.92
+              ? 'walk'
+              : inspRaw >= 0.92
+              ? 'inspect'
+              : 'firefighter_hose';
+        }
+
+        const fy = sampleTerrainHeight(fx, fz);
+        const ty = sampleTerrainHeight(tx, tz) + 1.8;
+
+        const prevFf = prevFfPosRef.current[idx];
+        let ffSpeedMps = 0;
+        if (prevFf && !jumpDetected) {
+          const stepDist = Math.hypot(fx - prevFf[0], fz - prevFf[1]);
+          if (stepDist < 1.5) ffSpeedMps = stepDist / frameDt;
+        } else if (pose === 'firefighter_advance') {
+          ffSpeedMps = 1.9;
+        } else if (pose === 'walk') {
+          ffSpeedMps = 1.5;
+        }
+        if (!prevFfPosRef.current[idx]) {
+          prevFfPosRef.current[idx] = [fx, fz];
+        } else {
+          prevFfPosRef.current[idx]![0] = fx;
+          prevFfPosRef.current[idx]![1] = fz;
+        }
+
+        const advArcLen = Math.hypot(finalX - startX, finalZ - startZ);
+        const inspArcLen = Math.hypot(inspEndX - finalX, inspEndZ - finalZ);
+        const boardArcLen = Math.hypot(startX - inspEndX, startZ - inspEndZ);
+        const ffWalkRad =
+          idx * 0.55 +
+          adv * advArcLen * ((Math.PI * 2) / 1.72) +
+          insp * inspArcLen * ((Math.PI * 2) / 1.52) +
+          board * boardArcLen * ((Math.PI * 2) / 1.52);
+
+        const isFfMoving = pose === 'firefighter_advance' || pose === 'walk';
+        const ffGaitBlend = isFfMoving ? smooth(ffSpeedMps / 0.75) : 0;
+        if (isFfMoving && ffSpeedMps > 0.25) {
+          cues.crewWalkingCount = (cues.crewWalkingCount ?? 0) + 1;
+        }
+
+        ff.root.position.set(fx, fy, fz);
+        ff.root.lookAt(lookX, fy, lookZ);
+        animateHumanRig(
+          ff,
+          pose,
+          isFfMoving ? ffWalkRad : t + idx * 0.4,
+          0,
+          ffGaitBlend,
+          isFfMoving
+        );
+
+        ff.root.updateMatrixWorld(true);
+        (ff.nozzleTipSocket ?? ff.handMountR).getWorldPosition(hoseOriginsRef.current[idx]);
+        hoseTargetsRef.current[idx].set(tx, ty, tz);
+      });
+    }
 
     // 10. Wildlife Ecosystem with Distance-Based Shadow & Animation LOD
     const wildlifeState = evaluateWildlifeSystem(t, story);

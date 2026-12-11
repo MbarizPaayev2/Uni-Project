@@ -1,8 +1,8 @@
 'use client';
 
-import React, { Component, Suspense, useState } from 'react';
-import { Canvas } from '@react-three/fiber';
-import { ACESFilmicToneMapping, PCFSoftShadowMap } from 'three';
+import React, { Component, Suspense, useEffect, useState } from 'react';
+import { Canvas, useThree } from '@react-three/fiber';
+import { ACESFilmicToneMapping, PCFSoftShadowMap, PerspectiveCamera } from 'three';
 import { useSimulationStore } from '@/store/simulationStore';
 import { ForestEnvironment } from '@/r3f/environment/ForestEnvironment';
 import { ScenePointLightRig } from '@/r3f/environment/ScenePointLightRig';
@@ -58,6 +58,65 @@ export interface SceneCanvasProps {
   enableZoom?: boolean;
 }
 
+// ─── WebGL Fullscreen & Viewport Resize Sync ───────────────────
+function CanvasViewportSync() {
+  const gl = useThree((s) => s.gl);
+  const setSize = useThree((s) => s.setSize);
+  const camera = useThree((s) => s.camera);
+
+  useEffect(() => {
+    const timers: number[] = [];
+    let rafId = 0;
+
+    const syncViewport = () => {
+      const host = gl.domElement.parentElement?.parentElement;
+      const rect = host?.getBoundingClientRect();
+      const docFullscreen = Boolean(
+        document.fullscreenElement ||
+          (document as unknown as { webkitFullscreenElement?: Element | null })
+            .webkitFullscreenElement
+      );
+      let w = rect?.width && rect.width > 0 ? rect.width : window.innerWidth;
+      let h = rect?.height && rect.height > 0 ? rect.height : window.innerHeight;
+      if (docFullscreen) {
+        w = Math.max(w, window.innerWidth);
+        h = Math.max(h, window.innerHeight);
+      }
+      const nextW = Math.max(1, Math.round(w));
+      const nextH = Math.max(1, Math.round(h));
+      setSize(nextW, nextH);
+      if (camera instanceof PerspectiveCamera) {
+        camera.aspect = nextW / nextH;
+        camera.updateProjectionMatrix();
+      }
+    };
+
+    const scheduleSync = () => {
+      syncViewport();
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncViewport);
+      timers.push(window.setTimeout(syncViewport, 150));
+      timers.push(window.setTimeout(syncViewport, 350));
+    };
+
+    window.addEventListener('resize', scheduleSync);
+    document.addEventListener('fullscreenchange', scheduleSync);
+    document.addEventListener('webkitfullscreenchange', scheduleSync);
+    window.visualViewport?.addEventListener('resize', scheduleSync);
+
+    return () => {
+      window.removeEventListener('resize', scheduleSync);
+      document.removeEventListener('fullscreenchange', scheduleSync);
+      document.removeEventListener('webkitfullscreenchange', scheduleSync);
+      window.visualViewport?.removeEventListener('resize', scheduleSync);
+      if (rafId) cancelAnimationFrame(rafId);
+      for (const id of timers) clearTimeout(id);
+    };
+  }, [gl, setSize, camera]);
+
+  return null;
+}
+
 // ─── WebGL Unavailable / Lost Fallback ─────────────────────────
 function WebGLFallback() {
   return (
@@ -105,8 +164,9 @@ export function SceneCanvas({
 
   return (
     <CanvasErrorBoundary fallback={<WebGLFallback />}>
-      <div className={className}>
+      <div className={`relative overflow-hidden ${className}`}>
         <Canvas
+          resize={{ scroll: false, debounce: { scroll: 50, resize: 0 } }}
           shadows={{ type: PCFSoftShadowMap, enabled: qualityPreset !== 'low' }}
           camera={{
             position: DEFAULT_CAMERA_POSITION,
@@ -136,8 +196,9 @@ export function SceneCanvas({
               { once: true }
             );
           }}
-          style={{ width: '100%', height: '100%' }}
+          style={{ width: '100%', height: '100%', display: 'block' }}
         >
+          <CanvasViewportSync />
           {/* ── Camera Framing & Controlled OrbitControls ── */}
           <CameraRig
             enableOrbitControls={enableOrbitControls}

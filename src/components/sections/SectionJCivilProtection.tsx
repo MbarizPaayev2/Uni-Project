@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { SectionContainer } from '@/components/layout/SectionContainer';
 import { Badge } from '@/components/ui/Badge';
 import {
@@ -13,18 +13,71 @@ import {
   type ProtocolPhase,
 } from '@/data/sections/educationalContent';
 
+const STORAGE_KEY = 'civil_defense_sec_j_checks_v1';
+
+const PHASE_TAB_ACCENTS: Record<ProtocolPhase['accent'], string> = {
+  safe: 'bg-emerald-700 text-white border-emerald-500 font-semibold',
+  warning: 'bg-amber-600 text-white border-amber-400 font-semibold',
+  fire: 'bg-fire-600 text-white border-fire-500 font-semibold',
+};
+
 export const SectionJCivilProtection: React.FC = () => {
   const [activePhase, setActivePhase] = useState<ProtocolPhase['id']>('prep');
+  const [showGoBagOverride, setShowGoBagOverride] = useState(false);
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          setCheckedItems(parsed as Record<string, boolean>);
+        }
+      }
+    } catch {
+      // Ignore storage access errors in restricted browsers
+    }
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(checkedItems));
+      window.dispatchEvent(new Event('civil-defense:sec-j-checks'));
+    } catch {
+      // Ignore quota / privacy mode errors
+    }
+  }, [checkedItems, hydrated]);
 
   const phase =
     SECTION_J_DATA.phases.find((p) => p.id === activePhase) ??
     SECTION_J_DATA.phases[0];
 
-  const completedCount = Object.values(checkedItems).filter(Boolean).length;
+  const checklistPhaseId: ProtocolPhase['id'] =
+    showGoBagOverride && activePhase !== 'prep' ? 'prep' : activePhase;
+  const activeChecklist = SECTION_J_DATA.phaseChecklists[checklistPhaseId];
+
+  const completedCount = activeChecklist.items.filter(
+    (item) => Boolean(checkedItems[item.id])
+  ).length;
+  const totalCount = activeChecklist.items.length;
+  const allCompleted = totalCount > 0 && completedCount === totalCount;
 
   const toggleItem = (id: string) => {
     setCheckedItems((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const resetActiveChecklist = () => {
+    setCheckedItems((prev) => {
+      const next = { ...prev };
+      for (const item of activeChecklist.items) {
+        delete next[item.id];
+      }
+      return next;
+    });
   };
 
   return (
@@ -84,12 +137,15 @@ export const SectionJCivilProtection: React.FC = () => {
                     type="button"
                     role="tab"
                     aria-selected={isActive}
-                    onClick={() => setActivePhase(item.id)}
+                    onClick={() => {
+                      setActivePhase(item.id);
+                      setShowGoBagOverride(false);
+                    }}
                     className={[
                       'px-3.5 py-2 rounded-hud border text-xs font-mono transition-all',
                       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-500',
                       isActive
-                        ? 'bg-fire-600 text-white border-fire-500 font-semibold'
+                        ? PHASE_TAB_ACCENTS[item.accent]
                         : 'bg-forest-900/70 text-text-secondary border-forest-700/60 hover:text-text-primary hover:border-forest-500',
                     ].join(' ')}
                   >
@@ -150,42 +206,97 @@ export const SectionJCivilProtection: React.FC = () => {
             </div>
           </div>
 
-          {/* Right 5 cols: Interactive Pre-Evacuation Checklist */}
+          {/* Right 5 cols: Phase-Dynamic Interactive Checklist (with quick Go-Bag toggle) */}
           <div className="lg:col-span-5 rounded-card border border-forest-700/70 bg-forest-950/70 p-5 sm:p-6 space-y-5">
-            <div className="flex items-center justify-between gap-2 border-b border-forest-700/50 pb-3.5">
-              <div>
-                <span className="text-[11px] font-mono uppercase text-forest-300 block">
-                  Hazırlıq Yoxlama Siyahısı
-                </span>
-                <h3 className="text-base font-bold text-text-primary">
-                  Təcili Evakuasiya Çantası
-                </h3>
+            <div className="space-y-3 border-b border-forest-700/50 pb-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-mono uppercase text-forest-300 block">
+                    {activeChecklist.eyebrow}
+                  </span>
+                  <h3 className="text-base font-bold text-text-primary">
+                    {activeChecklist.title}
+                  </h3>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {completedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={resetActiveChecklist}
+                      className="text-[10px] font-mono uppercase px-2 py-0.5 rounded border border-forest-700/60 text-text-muted hover:text-text-primary hover:border-forest-500 transition-colors"
+                    >
+                      Sıfırla
+                    </button>
+                  )}
+                  <span
+                    className={[
+                      'text-xs font-mono tabular-nums',
+                      allCompleted ? 'text-emerald-400 font-semibold' : 'text-fire-400',
+                    ].join(' ')}
+                  >
+                    {completedCount} / {totalCount}
+                  </span>
+                </div>
               </div>
-              <span className="text-xs font-mono text-fire-400 tabular-nums">
-                {completedCount} / {SECTION_J_DATA.checklistItems.length}
-              </span>
+
+              {activePhase !== 'prep' && (
+                <div className="inline-flex rounded-hud border border-forest-700/60 bg-forest-900/70 p-0.5 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => setShowGoBagOverride(false)}
+                    className={[
+                      'px-2.5 py-1 rounded transition-colors',
+                      !showGoBagOverride
+                        ? 'bg-forest-700 text-white font-semibold'
+                        : 'text-text-muted hover:text-text-primary',
+                    ].join(' ')}
+                  >
+                    Cari Mərhələ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowGoBagOverride(true)}
+                    className={[
+                      'px-2.5 py-1 rounded transition-colors',
+                      showGoBagOverride
+                        ? 'bg-forest-700 text-white font-semibold'
+                        : 'text-text-muted hover:text-text-primary',
+                    ].join(' ')}
+                  >
+                    Təcili Çanta
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Progress bar */}
             <div className="w-full h-1.5 rounded-full bg-forest-800 overflow-hidden">
               <div
-                className="h-full bg-forest-300 transition-all duration-300"
+                className={[
+                  'h-full transition-all duration-300',
+                  allCompleted ? 'bg-emerald-400' : 'bg-forest-300',
+                ].join(' ')}
                 style={{
-                  width: `${
-                    (completedCount / SECTION_J_DATA.checklistItems.length) * 100
-                  }%`,
+                  width: `${totalCount > 0 ? (completedCount / totalCount) * 100 : 0}%`,
                 }}
               />
             </div>
 
+            {allCompleted && (
+              <div className="rounded-hud border border-emerald-500/50 bg-emerald-950/50 px-3 py-2 text-xs font-mono text-emerald-300">
+                Mərhələ yoxlaması tamamlandı ✓
+              </div>
+            )}
+
             <div className="space-y-2.5">
-              {SECTION_J_DATA.checklistItems.map((item) => {
+              {activeChecklist.items.map((item) => {
                 const checked = Boolean(checkedItems[item.id]);
                 return (
                   <label
                     key={item.id}
                     className={[
                       'flex items-start gap-3 p-3 rounded-hud border cursor-pointer transition-colors',
+                      'focus-within:ring-2 focus-within:ring-forest-400',
                       checked
                         ? 'bg-forest-800/60 border-forest-500/60 text-text-primary'
                         : 'bg-forest-900/50 border-forest-700/50 text-text-secondary hover:border-forest-500',
