@@ -123,6 +123,7 @@ export class CinematicAudioEngine {
   private delugeGain: GainNode | null = null;
   private hoseGain: GainNode | null = null;
   private steamGain: GainNode | null = null;
+  private radioStaticGain: GainNode | null = null;
 
   // Subtle Cinematic Underscore
   private musicGain: GainNode | null = null;
@@ -151,6 +152,9 @@ export class CinematicAudioEngine {
   private wasBirdFlushed = false;
   private prevSuvDoorsOpen = false;
   private prevTruckDoorsOpen = false;
+  private wasDispatchRadioTriggered = false;
+  private wasLiftoffRadioTriggered = false;
+  private wasApproachRadioTriggered = false;
 
   private campVec = new Vector3(...CAMPFIRE_POS);
   private grassVec = new Vector3(...EMBER_LANDING_POS);
@@ -455,6 +459,25 @@ export class CinematicAudioEngine {
       this.persistentNodes.push(steamSrc);
       this.steamGain = steamGain;
 
+      // 5e. VHF Walkie-Talkie ("Təlsiz") Band-Limited Carrier Static
+      const radioSrc = ctx.createBufferSource();
+      radioSrc.buffer = noiseBuf;
+      radioSrc.loop = true;
+      const radioHp = this.trackNode(ctx.createBiquadFilter());
+      radioHp.type = 'highpass';
+      radioHp.frequency.value = 750;
+      const radioBp = this.trackNode(ctx.createBiquadFilter());
+      radioBp.type = 'bandpass';
+      radioBp.frequency.value = 1950;
+      radioBp.Q.value = 2.2;
+      const radioStaticGain = this.trackNode(ctx.createGain());
+      radioStaticGain.gain.value = 0.0;
+      radioSrc.connect(radioHp).connect(radioBp).connect(radioStaticGain).connect(comp);
+      radioSrc.start();
+      this.scheduledSources.push(radioSrc);
+      this.persistentNodes.push(radioSrc);
+      this.radioStaticGain = radioStaticGain;
+
       // 6. Subtle Cinematic Ambient Underscore Pad
       const padOscA = ctx.createOscillator();
       padOscA.type = 'sine';
@@ -500,6 +523,9 @@ export class CinematicAudioEngine {
     this.wasBirdFlushed = tSec > 106.5;
     this.prevSuvDoorsOpen = false;
     this.prevTruckDoorsOpen = false;
+    this.wasDispatchRadioTriggered = tSec > 154.5;
+    this.wasLiftoffRadioTriggered = tSec > 159.0;
+    this.wasApproachRadioTriggered = tSec > 161.8;
     this.lastTSec = tSec;
   }
 
@@ -595,6 +621,65 @@ export class CinematicAudioEngine {
       whoosh.connect(filter).connect(g).connect(this.compressor);
       this.trackOneShot(whoosh, [whoosh, filter, g]);
       whoosh.start(now, 0, 1.15);
+    }
+  }
+
+  private triggerRadioSquelch(variant: 'dispatch' | 'liftoff' | 'approach'): void {
+    if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    const emitBeep = (freqA: number, freqB: number, offsetSec: number, durSec: number, gainPeak: number) => {
+      if (!this.ctx || !this.compressor) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const st = now + offsetSec;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freqA, st);
+      osc.frequency.setValueAtTime(freqB, st + durSec * 0.5);
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(gainPeak, st + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + durSec);
+      osc.connect(g).connect(this.compressor);
+      this.trackOneShot(osc, [osc, g]);
+      osc.start(st);
+      osc.stop(st + durSec + 0.015);
+    };
+
+    const emitSquelch = (offsetSec: number, durSec: number, centerHz: number, gainPeak: number) => {
+      if (!this.ctx || !this.compressor || !this.noiseBuffer) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = false;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = centerHz;
+      bp.Q.value = 1.9;
+      const g = this.ctx.createGain();
+      const st = now + offsetSec;
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(gainPeak, st + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + durSec);
+      src.connect(bp).connect(g).connect(this.compressor);
+      this.trackOneShot(src, [src, bp, g]);
+      src.start(st, Math.random() * 1.4, durSec + 0.02);
+    };
+
+    // Opening VHF PTT click & squelch burst
+    emitSquelch(0, 0.09, 2150, 0.095);
+
+    if (variant === 'dispatch') {
+      emitBeep(1480, 1975, 0.05, 0.14, 0.075);
+      emitSquelch(0.24, 0.72, 1820, 0.045);
+      emitSquelch(1.18, 0.1, 2300, 0.08);
+    } else if (variant === 'liftoff') {
+      emitBeep(1760, 2093, 0.05, 0.12, 0.085);
+      emitSquelch(0.22, 0.85, 1950, 0.058);
+      emitBeep(1320, 1046, 1.12, 0.15, 0.075);
+      emitSquelch(1.28, 0.11, 2350, 0.09);
+    } else {
+      emitBeep(1850, 1480, 0.05, 0.12, 0.075);
+      emitSquelch(0.22, 0.42, 2050, 0.05);
+      emitSquelch(0.68, 0.09, 2350, 0.08);
     }
   }
 
@@ -873,11 +958,15 @@ export class CinematicAudioEngine {
       this.wasGrassIgnited = story.grassIgnitionActive;
       this.wasBirdFlushed =
         cues?.birdFlushActive ?? (tSec >= 100.5 && tSec <= 106.5);
+      this.wasDispatchRadioTriggered = tSec >= 151.8;
+      this.wasLiftoffRadioTriggered = tSec >= 156.9;
+      this.wasApproachRadioTriggered = tSec >= 160.4;
       this.lastBirdTrigger = tSec;
       this.lastFootstepT = tSec;
       this.lastCrewFootstepT = tSec;
       this.lastPicnicClinkT = tSec;
       this.lastBrushRustleT = tSec;
+      this.radioStaticGain?.gain.setTargetAtTime(0, this.ctx?.currentTime ?? 0, 0.04);
       if (this.ctx && this.masterGain) {
         this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
       }
@@ -1136,6 +1225,33 @@ export class CinematicAudioEngine {
       0.16
     );
 
+    // Mountain Station 112 & Helicopter VHF Walkie-Talkie ("Təlsiz") Transmissions
+    if (tSec >= 151.8 && tSec < 155.0 && !this.wasDispatchRadioTriggered) {
+      this.wasDispatchRadioTriggered = true;
+      this.triggerRadioSquelch('dispatch');
+    }
+    if (
+      (story.heliWaterState === 'approaching_full' || tSec >= 156.9) &&
+      tSec < 159.5 &&
+      !this.wasLiftoffRadioTriggered
+    ) {
+      this.wasLiftoffRadioTriggered = true;
+      this.triggerRadioSquelch('liftoff');
+    }
+    if (tSec >= 160.4 && tSec < 161.9 && !this.wasApproachRadioTriggered) {
+      this.wasApproachRadioTriggered = true;
+      this.triggerRadioSquelch('approach');
+    }
+
+    const radioWindowActive =
+      (tSec >= 151.8 && tSec <= 153.6) ||
+      (tSec >= 156.9 && tSec <= 159.2) ||
+      (tSec >= 160.4 && tSec <= 161.6);
+    const radioPulse = radioWindowActive
+      ? 0.028 + 0.014 * (0.5 + 0.5 * Math.sin(tSec * 23.0))
+      : 0.0;
+    this.radioStaticGain?.gain.setTargetAtTime(radioPulse, now, 0.05);
+
     const heliRpm = Math.max(
       0,
       Math.min(1.25, cues?.heliRotorRPM ?? (story.heliActive ? 1.0 : 0.0))
@@ -1145,9 +1261,15 @@ export class CinematicAudioEngine {
       story.heliWaterState === 'returning_empty'
         ? Math.max(0.05, 1.0 - Math.max(0, (story.heliFlightT - 0.55) / 0.45))
         : 1.0;
+    const approachSwell =
+      story.heliWaterState === 'staged_full'
+        ? 0.65
+        : story.heliWaterState === 'approaching_full'
+        ? 0.65 + 0.57 * Math.min(1, Math.max(0, (tSec - 157.0) / 5.0))
+        : 1.0;
     const rotorVol =
       story.heliActive && heliRpm > 0.01
-        ? 0.36 * Math.min(1.1, 0.3 + heliRpm * 0.7) * heliAtten * emptyDepartureFade
+        ? 0.36 * Math.min(1.1, 0.3 + heliRpm * 0.7) * heliAtten * approachSwell * emptyDepartureFade
         : 0.0;
     this.rotorGain?.gain.setTargetAtTime(rotorVol, now, 0.14);
     if (this.rotorSource) {

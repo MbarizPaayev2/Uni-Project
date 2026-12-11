@@ -80,6 +80,15 @@ export const NARRATION_CUES: readonly NarrationCue[] = [
       '112, Dağ məntəqəsi: koordinatda tüstü, helikopter və briqadalar çıxsın!',
   },
   {
+    id: 'act6_heli_approach',
+    startSec: 157.6,
+    endSec: 161.4,
+    durationSec: 3.8,
+    speaker: 'dispatcher',
+    textAz:
+      'Hava briqadası · 112: Helikopter hərəkətə keçdi, yanğın zonasına yaxınlaşır.',
+  },
+  {
     id: 'act6_response',
     startSec: 162.0,
     endSec: 170.76,
