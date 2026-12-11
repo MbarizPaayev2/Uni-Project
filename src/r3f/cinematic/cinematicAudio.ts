@@ -109,6 +109,8 @@ export class CinematicAudioEngine {
   private truckDieselGain: GainNode | null = null;
   private truckDieselOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
+  private sirenFallbackOsc: OscillatorNode | null = null;
+  private sirenFallbackGain: GainNode | null = null;
 
   // Fire Progression
   private campfireGain: GainNode | null = null;
@@ -155,6 +157,8 @@ export class CinematicAudioEngine {
   private wasDispatchRadioTriggered = false;
   private wasLiftoffRadioTriggered = false;
   private wasApproachRadioTriggered = false;
+  private wasTruckHornTriggered = false;
+  private wasTruckArrivalHornTriggered = false;
 
   private campVec = new Vector3(...CAMPFIRE_POS);
   private grassVec = new Vector3(...EMBER_LANDING_POS);
@@ -347,11 +351,34 @@ export class CinematicAudioEngine {
       this.truckDieselOsc = truckOsc;
       this.truckDieselGain = truckGain;
 
-      // 3b. Fire Engine Approach Siren (wired to firetruck_siren.ogg)
+      // 3b. Fire Engine Approach Siren (wired to firetruck_siren.ogg + Martinshorn fallback)
       const sirenGain = this.trackNode(ctx.createGain());
       sirenGain.gain.value = 0.0;
       sirenGain.connect(comp);
       this.sirenGain = sirenGain;
+
+      const sirenFallbackOsc = ctx.createOscillator();
+      sirenFallbackOsc.type = 'sawtooth';
+      sirenFallbackOsc.frequency.value = 440;
+      const sirenBand = this.trackNode(ctx.createBiquadFilter());
+      sirenBand.type = 'bandpass';
+      sirenBand.frequency.value = 1050;
+      sirenBand.Q.value = 0.9;
+      const sirenLow = this.trackNode(ctx.createBiquadFilter());
+      sirenLow.type = 'lowpass';
+      sirenLow.frequency.value = 2100;
+      const sirenFallbackGain = this.trackNode(ctx.createGain());
+      sirenFallbackGain.gain.value = 0.22;
+      sirenFallbackOsc
+        .connect(sirenBand)
+        .connect(sirenLow)
+        .connect(sirenFallbackGain)
+        .connect(sirenGain);
+      sirenFallbackOsc.start();
+      this.scheduledSources.push(sirenFallbackOsc);
+      this.persistentNodes.push(sirenFallbackOsc);
+      this.sirenFallbackOsc = sirenFallbackOsc;
+      this.sirenFallbackGain = sirenFallbackGain;
 
       // 4a. Campfire Crackle (wired to campfire_crackling.ogg)
       const campfireGain = this.trackNode(ctx.createGain());
@@ -526,6 +553,8 @@ export class CinematicAudioEngine {
     this.wasDispatchRadioTriggered = tSec > 154.5;
     this.wasLiftoffRadioTriggered = tSec > 159.0;
     this.wasApproachRadioTriggered = tSec > 161.8;
+    this.wasTruckHornTriggered = tSec > 147.8;
+    this.wasTruckArrivalHornTriggered = tSec > 152.4;
     this.lastTSec = tSec;
   }
 
@@ -582,8 +611,11 @@ export class CinematicAudioEngine {
       this.rotorSource = src;
       if (this.rotorGain) src.connect(norm).connect(this.rotorGain);
     } else if (key === 'siren') {
-      norm.gain.value = 0.16;
+      norm.gain.value = 0.95;
       if (this.sirenGain) src.connect(norm).connect(this.sirenGain);
+      if (this.sirenFallbackGain) {
+        this.sirenFallbackGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+      }
     }
 
     src.start();
@@ -681,6 +713,41 @@ export class CinematicAudioEngine {
       emitSquelch(0.22, 0.42, 2050, 0.05);
       emitSquelch(0.68, 0.09, 2350, 0.08);
     }
+  }
+
+  private triggerFireTruckHorn(durationSec = 0.65): void {
+    if (!this.ctx || !this.compressor || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    const oscA = this.ctx.createOscillator();
+    const oscB = this.ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscB.type = 'sawtooth';
+    oscA.frequency.setValueAtTime(233, now);
+    oscB.frequency.setValueAtTime(293.66, now);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1250, now);
+    lp.Q.value = 1.4;
+
+    const g = this.ctx.createGain();
+    const holdUntil = Math.max(now + 0.06, now + durationSec - 0.14);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.19, now + 0.035);
+    g.gain.setValueAtTime(0.19, holdUntil);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    oscA.connect(lp);
+    oscB.connect(lp);
+    lp.connect(g).connect(this.compressor);
+
+    this.trackOneShot(oscA, [oscA, oscB, lp, g]);
+    this.trackOneShot(oscB, []);
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + durationSec + 0.03);
+    oscB.stop(now + durationSec + 0.03);
   }
 
   private triggerBirdChirp(sparse: boolean): void {
@@ -961,11 +1028,14 @@ export class CinematicAudioEngine {
       this.wasDispatchRadioTriggered = tSec >= 151.8;
       this.wasLiftoffRadioTriggered = tSec >= 156.9;
       this.wasApproachRadioTriggered = tSec >= 160.4;
+      this.wasTruckHornTriggered = tSec >= 145.6;
+      this.wasTruckArrivalHornTriggered = tSec >= 150.2;
       this.lastBirdTrigger = tSec;
       this.lastFootstepT = tSec;
       this.lastCrewFootstepT = tSec;
       this.lastPicnicClinkT = tSec;
       this.lastBrushRustleT = tSec;
+      this.sirenGain?.gain.setTargetAtTime(0, this.ctx?.currentTime ?? 0, 0.04);
       this.radioStaticGain?.gain.setTargetAtTime(0, this.ctx?.currentTime ?? 0, 0.04);
       if (this.ctx && this.masterGain) {
         this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
@@ -1215,15 +1285,41 @@ export class CinematicAudioEngine {
       0.15
     );
 
-    const truckSirenActive =
-      cues?.truckSpeedMps !== undefined
-        ? truckSpeed > 0.35 && story.sceneNumber === 6 && story.truckArrivalT < 0.97
-        : story.truckArrivalT > 0.02 && story.truckArrivalT < 0.95;
+    const truckApproaching =
+      story.sceneNumber === 6 &&
+      tSec >= 143.6 &&
+      tSec <= 153.6 &&
+      story.truckArrivalT < 0.995;
+    const sirenFadeIn = Math.min(1, Math.max(0, (tSec - 143.6) / 1.4));
+    const sirenFadeOut =
+      tSec > 152.2 ? Math.max(0, 1 - (tSec - 152.2) / 1.4) : 1.0;
+    const sirenApproachCurve =
+      0.45 + 0.55 * Math.min(1, story.truckArrivalT * 1.25);
+    const targetSirenVol = truckApproaching
+      ? 0.52 * sirenFadeIn * sirenFadeOut * sirenApproachCurve
+      : 0.0;
     this.sirenGain?.gain.setTargetAtTime(
-      truckSirenActive ? 0.18 : 0.0,
+      targetSirenVol,
       now,
-      0.16
+      truckApproaching ? 0.12 : 0.18
     );
+    if (truckApproaching && !this.loadedLoopsStarted.has('siren')) {
+      const martinshornHz =
+        Math.floor(tSec * 1.8) % 2 === 0 ? 440 : 587.33;
+      this.sirenFallbackOsc?.frequency.setTargetAtTime(
+        martinshornHz,
+        now,
+        0.018
+      );
+    }
+    if (tSec >= 145.6 && tSec < 147.8 && !this.wasTruckHornTriggered) {
+      this.wasTruckHornTriggered = true;
+      this.triggerFireTruckHorn(0.55);
+    }
+    if (tSec >= 150.2 && tSec < 152.4 && !this.wasTruckArrivalHornTriggered) {
+      this.wasTruckArrivalHornTriggered = true;
+      this.triggerFireTruckHorn(0.72);
+    }
 
     // Mountain Station 112 & Helicopter VHF Walkie-Talkie ("Təlsiz") Transmissions
     if (tSec >= 151.8 && tSec < 155.0 && !this.wasDispatchRadioTriggered) {
@@ -1358,6 +1454,8 @@ export class CinematicAudioEngine {
     this.persistentNodes = [];
 
     this.rotorSource = null;
+    this.sirenFallbackOsc = null;
+    this.sirenFallbackGain = null;
     this.buffers = {};
     this.loadedLoopsStarted.clear();
     this.noiseBuffer = null;
