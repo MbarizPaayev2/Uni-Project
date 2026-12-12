@@ -31,12 +31,16 @@ import { useForestInitStore } from '@/store/forestInitStore';
 import {
   fbm2D,
   sampleForestDensityMask,
-  sampleTerrainHeight,
+  sampleTerrainBaseHeight,
   sampleTerrainSlopeDegrees,
 } from './terrainMath';
 import { getForestTextures } from './proceduralTextures';
 import type { TerrainWorkerBuffers } from './forestWorkerTypes';
 import { ForestGrass } from './ForestGrass';
+import { RIVER_GLSL, RIVER_SOURCE_Z } from './riverMath';
+import { RIVER_CUTOUT_MARGIN, buildRiverBedGeometry } from './riverBedGeometry';
+
+const RIVER_SOURCE_GLSL = RIVER_SOURCE_Z.toFixed(1);
 
 export const TERRAIN_SEGMENTS: Record<QualityPreset, number> = {
   high: 180,
@@ -131,11 +135,14 @@ const ForestTerrainInner: React.FC = () => {
         .replace(
           '#include <common>',
           `#include <common>
+           attribute float aRiverStrip;
+           varying float vRiverStrip;
            varying vec3 vTerrainWorldPos;`
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
+           vRiverStrip = aRiverStrip;
            vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
         );
 
@@ -147,7 +154,9 @@ const ForestTerrainInner: React.FC = () => {
            uniform sampler2D uScenarioMap;
            uniform float uFireTime;
            uniform float uWorldHalf;
+           varying float vRiverStrip;
            varying vec3 vTerrainWorldPos;
+           ${RIVER_GLSL}
 
            float tHash(vec2 p) {
              p = fract(p * vec2(127.1, 311.7));
@@ -167,7 +176,10 @@ const ForestTerrainInner: React.FC = () => {
         )
         .replace(
           '#include <map_fragment>',
-          `#include <map_fragment>
+          `// The coarse triangles make way for the fine river-bed strip
+           if (vRiverStrip < 0.5 && vTerrainWorldPos.z > ${RIVER_SOURCE_GLSL}
+               && riverBank(vTerrainWorldPos.xz) < ${RIVER_CUTOUT_MARGIN.toFixed(2)}) discard;
+           #include <map_fragment>
            // Break subtle macro-tiling on distant clearings + sample world-aligned burn & scenario maps ONCE
            float nMacro = tNoise(vTerrainWorldPos.xz * 0.045);
            float nMicro = tNoise(vTerrainWorldPos.xz * 0.24);
@@ -245,7 +257,7 @@ const ForestTerrainInner: React.FC = () => {
            }`
         );
     };
-    mat.customProgramCacheKey = () => `forest-terrain-${qualityPreset}-v6`;
+    mat.customProgramCacheKey = () => `forest-terrain-${qualityPreset}-v7`;
     return mat;
   }, [qualityPreset, textures, normalScale, burnTexture, scenarioOverlayTexture, sharedTimeUniform]);
 
@@ -301,7 +313,7 @@ const ForestTerrainInner: React.FC = () => {
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      const y = sampleTerrainHeight(x, z);
+      const y = sampleTerrainBaseHeight(x, z);
       pos.setY(i, y);
 
       const slope = sampleTerrainSlopeDegrees(x, z);
@@ -336,11 +348,17 @@ const ForestTerrainInner: React.FC = () => {
     return geom;
   }, [segments]);
 
+  const riverBedGeometry = useMemo(
+    () => buildRiverBedGeometry(geometry, segments),
+    [geometry, segments]
+  );
+
   useEffect(() => {
     return () => {
       geometry.dispose();
+      riverBedGeometry.dispose();
     };
-  }, [geometry]);
+  }, [geometry, riverBedGeometry]);
 
   useEffect(() => {
     let cancelled = false;
@@ -459,7 +477,14 @@ const ForestTerrainInner: React.FC = () => {
         onPointerMove={handlePointerMove}
         onPointerOut={handlePointerOut}
         onClick={handleClick}
-      />
+      >
+        {/* River channel (child: shows, and takes clicks, together with the terrain) */}
+        <mesh
+          geometry={riverBedGeometry}
+          material={terrainMaterial}
+          receiveShadow={qualityPreset !== 'low'}
+        />
+      </mesh>
       <ForestGrass
         terrainGeometry={geometry}
         segments={segments}

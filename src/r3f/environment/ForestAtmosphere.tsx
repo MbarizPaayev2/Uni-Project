@@ -21,6 +21,7 @@ import {
 } from 'three';
 import { useForestInitStore } from '@/store/forestInitStore';
 import { useSimulationStore } from '@/store/simulationStore';
+import { cinematicSky } from '@/r3f/cinematic/cinematicSky';
 import { compileObjectAsync } from './asyncShaderCompile';
 
 const pmremTargetCache = new WeakMap<WebGLRenderer, WebGLRenderTarget>();
@@ -50,7 +51,22 @@ const SKY_FRAGMENT_SHADER = `
   uniform vec3 uGroundHazeColor;
   uniform vec3 uSunDir;
   uniform vec3 uSunGlowColor;
+  uniform vec3 uFire; // direction x, z and strength of the wildfire glow
   varying vec3 vWorldDir;
+
+  float skyHash(vec2 p) {
+    p = fract(p * vec2(123.34, 345.45));
+    p += dot(p, p + 34.345);
+    return fract(p.x * p.y);
+  }
+  float skyNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(skyHash(i), skyHash(i + vec2(1.0, 0.0)), f.x),
+      mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), f.x), f.y);
+  }
 
   void main() {
     vec3 dir = normalize(vWorldDir);
@@ -70,6 +86,18 @@ const SKY_FRAGMENT_SHADER = `
     float sunDot = max(0.0, dot(dir, normalize(uSunDir)));
     col += uSunGlowColor * pow(sunDot, 12.0) * 0.26;
     col += vec3(1.0, 0.94, 0.82) * pow(sunDot, 180.0) * 0.55;
+
+    // Wildfire: the sky behind it burns orange between banks of smoke
+    if (uFire.z > 0.001 && h > -0.1) {
+      float side = dot(normalize(dir.xz + 1e-5), uFire.xy);
+      float w = uFire.z * smoothstep(0.15, 0.95, side) * (1.0 - smoothstep(0.12, 0.62, h));
+      vec2 q = vec2(dot(dir.xz, vec2(-uFire.y, uFire.x)) * 4.0 + 3.0, h * 7.5);
+      q += vec2(skyNoise(q * 1.7 + 11.0), skyNoise(q * 1.7 + 27.0)) * 0.9;
+      float c = skyNoise(q) * 0.42 + skyNoise(q * 2.1 + 5.0) * 0.27 + skyNoise(q * 4.6 + 9.0) * 0.18 + skyNoise(q * 10.3 + 2.0) * 0.13;
+      vec3 blaze = mix(vec3(0.62, 0.17, 0.035), vec3(1.05, 0.55, 0.15), smoothstep(0.35, 0.75, c));
+      vec3 bank = vec3(0.17, 0.135, 0.12);
+      col = mix(col, mix(bank, blaze, smoothstep(0.30, 0.62, c + 0.10 - h * 0.25)), w * 0.92);
+    }
 
     gl_FragColor = vec4(col, 1.0);
   }
@@ -170,6 +198,7 @@ export const ForestAtmosphere: React.FC = () => {
         uGroundHazeColor: { value: new Color('#485a47') },
         uSunDir: { value: new Vector3(...SUN_OFFSET).normalize() },
         uSunGlowColor: { value: new Color('#ffd194') },
+        uFire: { value: new Vector3(0, -1, 0) },
       },
     });
   }, []);
@@ -331,6 +360,7 @@ export const ForestAtmosphere: React.FC = () => {
   }, [scene]);
 
   useFrame(() => {
+    skyMaterial.uniforms.uFire.value.set(cinematicSky.dirX, cinematicSky.dirZ, cinematicSky.fireGlow);
     const light = sunLightRef.current;
     if (!light || !castShadows) return;
 

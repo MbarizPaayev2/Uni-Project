@@ -17,6 +17,7 @@ import {
   createSeededRng,
   fbm2D,
   sampleForestDensityMask,
+  sampleTerrainBaseHeight,
   sampleTerrainHeight,
   sampleTerrainNormal,
   sampleTerrainSlopeDegrees,
@@ -119,7 +120,7 @@ function computeTerrainBuffers(segments: number): TerrainWorkerBuffers {
     const z = -half + iz * step;
     for (let ix = 0; ix <= segments; ix++) {
       const x = -half + ix * step;
-      const y = sampleTerrainHeight(x, z);
+      const y = sampleTerrainBaseHeight(x, z);
       heights[i] = y;
 
       const slope = sampleTerrainSlopeDegrees(x, z);

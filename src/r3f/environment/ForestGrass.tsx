@@ -8,7 +8,7 @@
  * cell and the grass never "swims" as the camera moves. Each clump sits
  * exactly on the rendered terrain triangles (heights are read from the same
  * vertex grid the terrain mesh uses) and is thinned out where the ground
- * colour says forest duff / scree, removed on the road, pond, camp gear,
+ * colour says forest duff / scree, removed on the road, river, camp gear,
  * station pad, firebreaks, and charred by the live burn map.
  */
 
@@ -35,7 +35,9 @@ import {
 import type { QualityPreset } from '@/types';
 import { TERRAIN_SKIRT_SIZE, WORLD_SIZE_METERS } from '@/lib/worldGrid';
 import { compileObjectAsync } from './asyncShaderCompile';
+import { RIVER_GLSL } from './riverMath';
 import { STATION_POS, sampleTerrainHeight } from './terrainMath';
+import { createRoadCurve } from '@/r3f/cinematic/vehicleGround';
 import { cinematicGroundBurn } from '@/r3f/cinematic/cinematicGroundBurn';
 import { EMBER_LANDING_POS } from '@/r3f/cinematic/timeline';
 
@@ -58,21 +60,16 @@ const GRASS_EXCLUDE_CIRCLES: Array<[number, number, number]> = [
   [7.6, 95.6, 1.15], // campfire stone ring
   [6.22, 96.15, 0.55], // grill legs
   [0.4, 98.9, 1.95], // tent floor
-  [STATION_POS[0], STATION_POS[1], 34], // station 112 yard + helipad
+  [STATION_POS[0], STATION_POS[1], 41], // mountain rescue base terrace
 ];
 
 /** Picnic blanket footprint: centre x, z, half extents. */
 const BLANKET_RECT: [number, number, number, number] = [4.72, 97.45, 1.25, 1.0];
 
-/** Dirt access road spine (same waypoints as the road mesh), half width incl. verge. */
-const ROAD_SPINE: Array<[number, number]> = [
-  [-34, 178],
-  [-24, 146],
-  [-16, 122],
-  [-13.5, 106],
-  [-14.5, 92],
-];
-const ROAD_CLEAR_HALF_WIDTH = 3.2;
+/** Centre line of the dirt road (the drawn curve, not just its control points). */
+const ROAD_SPINE: Array<[number, number]> = createRoadCurve()
+  .getSpacedPoints(12)
+  .map((p) => [p.x, p.z]);
 
 function buildClumpGeometry(blades: number): BufferGeometry {
   // Deterministic pseudo-random so every reload builds the same clump.
@@ -357,6 +354,7 @@ export const ForestGrass: React.FC<ForestGrassProps> = ({
            uniform float uCineChar;
            uniform vec3 uGrassFire;
 
+           ${RIVER_GLSL}
            float gHash(vec2 p) {
              p = fract(p * vec2(127.1, 311.7));
              p += dot(p, p + 34.17);
@@ -427,14 +425,19 @@ export const ForestGrass: React.FC<ForestGrassProps> = ({
            }
            vec2 bq = abs(baseXZ - vec2(uBlanket[0], uBlanket[1])) - vec2(uBlanket[2], uBlanket[3]);
            density *= step(0.0, max(bq.x, bq.y));
-           float roadD = 1e4;
-           for (int i = 0; i < ${ROAD_SPINE.length - 1}; i++) {
-             roadD = min(roadD, segDist(baseXZ, uRoad[i], uRoad[i + 1]));
+           float roadLow = 0.0;
+           if (baseXZ.x > -42.0 && baseXZ.x < -6.0 && baseXZ.y > 86.0 && baseXZ.y < 184.0) {
+             float roadD = 1e4;
+             for (int i = 0; i < ${ROAD_SPINE.length - 1}; i++) {
+               roadD = min(roadD, segDist(baseXZ, uRoad[i], uRoad[i + 1]));
+             }
+             float ragged = roadD + (gNoise(baseXZ * 1.1) - 0.5) * 0.7;
+             // short grass survives between the wheels, the shoulders are overgrown
+             roadLow = 1.0 - smoothstep(0.20, 0.34, roadD);
+             density = max(density * smoothstep(2.15, 2.95, ragged), roadLow * smoothstep(0.30, 0.55, gNoise(baseXZ * 0.9 + 4.0)) * 0.85);
            }
-           density *= smoothstep(${ROAD_CLEAR_HALF_WIDTH.toFixed(2)}, ${(ROAD_CLEAR_HALF_WIDTH + 1.2).toFixed(2)}, roadD);
-           // woodland spring pond (water + muddy rim)
-           vec2 pq = (baseXZ - vec2(15.5, 102.0)) / vec2(5.9, 5.1);
-           density *= smoothstep(1.0, 1.12, length(pq));
+           // river and its gravel edge
+           density *= smoothstep(0.9, 3.4, riverBank(baseXZ) + (h2 - 0.5) * 1.2);
 
            // live fire state: charred ground loses its grass, scorched grass browns
            float charAmt = 0.0;
@@ -467,7 +470,7 @@ export const ForestGrass: React.FC<ForestGrassProps> = ({
 
            float keep = step(h3, density);
            float scale = keep * fade * (0.7 + h2 * 0.6);
-           float heightScale = scale * mix(1.0, 0.12, charAmt);
+           float heightScale = scale * mix(1.0, 0.12, charAmt) * mix(1.0, 0.6, roadLow);
 
            float rot = h1 * 6.2831853;
            float cr = cos(rot);
@@ -485,7 +488,7 @@ export const ForestGrass: React.FC<ForestGrassProps> = ({
            p.x += (sway * 0.07 + gust * 0.12) * bendW;
            p.z += (sway * 0.035 + gust * 0.05) * bendW;
 
-           vec3 transformed = vec3(baseXZ.x, terr.x - 0.02, baseXZ.y) + p;
+           vec3 transformed = vec3(baseXZ.x, terr.x - 0.02 + roadLow * 0.1, baseXZ.y) + p;
 
            // per-clump colour variation + fire state tint
            vec3 tint = vec3(0.86 + h2 * 0.24, 0.88 + h1 * 0.2, 0.84 + h3 * 0.16);
@@ -527,7 +530,7 @@ export const ForestGrass: React.FC<ForestGrassProps> = ({
          nonPerturbedNormal = normal;`
       );
     };
-    mat.customProgramCacheKey = () => `forest-grass-v8-${GRASS_EXCLUDE_CIRCLES.length}`;
+    mat.customProgramCacheKey = () => `forest-grass-v9-${GRASS_EXCLUDE_CIRCLES.length}`;
     return mat;
   }, [uniforms]);
 

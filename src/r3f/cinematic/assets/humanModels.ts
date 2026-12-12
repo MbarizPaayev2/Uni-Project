@@ -9,17 +9,21 @@ import {
   Box3,
   Color,
   CylinderGeometry,
+  DoubleSide,
   Euler,
   Group,
+  Matrix4,
   Mesh,
   MeshStandardMaterial,
   Object3D,
   Quaternion,
+  SkinnedMesh,
   SphereGeometry,
   Vector3,
 } from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { cloneIsolatedGLTF, loadCinematicGLTF } from './assetLoader';
+import { createEmblemMaterial } from './fhnEmblem';
 
 export type HumanRole = 'father' | 'mother' | 'son' | 'daughter' | 'firefighter';
 
@@ -31,7 +35,13 @@ export type HumanPoseMode =
   | 'idle_watch'
   | 'cleanup_reach'
   | 'carry_walk'
+  | 'carry_both'
   | 'walk'
+  | 'car_sit'
+  | 'car_drive'
+  | 'duck'
+  | 'kneel'
+  | 'kneel_low'
   | 'firefighter_advance'
   | 'firefighter_hose'
   | 'inspect';
@@ -59,6 +69,10 @@ export interface HumanRig {
   baseModelY: number;
   /** Roll (rad) needed to lower upperarm from rest pose to natural side-hanging (-Y). */
   armDropRad: number;
+  /** How far the body sinks when one knee rests on the ground. */
+  kneelDrop: number;
+  /** …and when sitting back on both heels. */
+  kneelLowDrop: number;
 }
 
 const ROLE_CONFIG: Record<
@@ -280,6 +294,54 @@ function attachFirefighterGear(
   return { nozzleHoseSocket, nozzleTipSocket };
 }
 
+/** FHN shoulder patches: curved cloth badges on the outside of both upper arms. */
+function attachShoulderPatches(
+  model: Object3D,
+  arms: Array<[upper: Object3D | undefined, lower: Object3D | undefined, side: number]>
+): void {
+  const sleeves: SkinnedMesh[] = [];
+  model.traverse((o) => {
+    if ((o as SkinnedMesh).isSkinnedMesh && /Jacket/.test(o.name)) sleeves.push(o as SkinnedMesh);
+  });
+  const mat = createEmblemMaterial();
+  mat.side = DoubleSide;
+  for (const [upper, lower, side] of arms) {
+    if (!upper || !lower) continue;
+    const a = upper.getWorldPosition(new Vector3());
+    const axis = lower.getWorldPosition(new Vector3()).sub(a);
+    const len = axis.length();
+    axis.divideScalar(len);
+    // Rest pose holds the arms out: their upper side faces outward once they hang down
+    const out = new Vector3(side * 0.5, 1, 0);
+    out.addScaledVector(axis, -out.dot(axis)).normalize();
+    const across = new Vector3().crossVectors(axis, out);
+    const centre = a.clone().addScaledVector(axis, len * 0.42);
+
+    // How far the cloth stands off the bone here
+    let radius = 0.05;
+    const p = new Vector3();
+    for (const mesh of sleeves) {
+      const n = mesh.geometry.getAttribute('position').count;
+      for (let i = 0; i < n; i++) {
+        mesh.localToWorld(mesh.getVertexPosition(i, p)).sub(centre);
+        if (Math.abs(p.dot(axis)) > 0.06 || Math.abs(p.dot(across)) > 0.05) continue;
+        const r = p.dot(out);
+        if (r > radius && r < 0.14) radius = r;
+      }
+    }
+    const size = 0.105;
+    const arc = size / radius;
+    const geo = new CylinderGeometry(radius + 0.004, radius + 0.004, size, 10, 1, true, -arc / 2, arc);
+    const patch = new Mesh(geo, mat);
+    patch.name = 'fhn-shoulder-patch';
+    const up = axis.clone().negate();
+    const world = new Matrix4().makeBasis(new Vector3().crossVectors(up, out), up, out).setPosition(centre);
+    world.premultiply(new Matrix4().copy(upper.matrixWorld).invert());
+    world.decompose(patch.position, patch.quaternion, patch.scale);
+    upper.add(patch);
+  }
+}
+
 export function buildCharacterRigFromGLTF(
   role: HumanRole,
   gltf: GLTF
@@ -381,6 +443,15 @@ export function buildCharacterRigFromGLTF(
     }
   }
 
+  let kneelDrop = (cfg.height / 1.75) * 0.47;
+  let kneelLowDrop = (cfg.height / 1.75) * 0.64;
+  if (bones.Hips && bones.UpperLegR && bones.LowerLegR) {
+    const hip = bones.UpperLegR.bone.getWorldPosition(new Vector3());
+    const knee = bones.LowerLegR.bone.getWorldPosition(new Vector3());
+    kneelDrop = Math.max(0.1, hip.y - hip.distanceTo(knee) - 0.06);
+    kneelLowDrop = Math.max(0.1, hip.y - hip.distanceTo(knee) * Math.cos(1.0) - 0.07);
+  }
+
   // Hand & Back mounts anchored onto actual skeleton bones for physical carrying
   const ws = new Vector3(1, 1, 1);
   const handMountR = new Group();
@@ -431,6 +502,11 @@ export function buildCharacterRigFromGLTF(
 
   let nozzleSockets: { nozzleHoseSocket?: Object3D; nozzleTipSocket?: Object3D } = {};
   if (role === 'firefighter') {
+    root.updateMatrixWorld(true);
+    attachShoulderPatches(model, [
+      [bones.UpperArmL?.bone, bones.LowerArmL?.bone, 1],
+      [bones.UpperArmR?.bone, bones.LowerArmR?.bone, -1],
+    ]);
     nozzleSockets = attachFirefighterGear(
       bones.Chest?.bone,
       bones.HandR?.bone,
@@ -454,6 +530,8 @@ export function buildCharacterRigFromGLTF(
     heightMeters: cfg.height,
     baseModelY,
     armDropRad,
+    kneelDrop,
+    kneelLowDrop,
   };
 }
 
@@ -575,6 +653,81 @@ export function animateHumanRig(
     return;
   }
 
+  if (pose === 'car_sit' || pose === 'car_drive') {
+    // Upright car seat: thighs on the cushion, feet forward on the floor
+    rig.modelRoot.position.y = rig.baseModelY - 0.44 * hScale;
+    const look = pose === 'car_drive' ? 0.06 : 0.22;
+    applyBoneWorldDelta(b.Abdomen, -0.12, 0, 0);
+    applyBoneWorldDelta(b.Chest, 0.02, Math.sin(phaseSec * 0.6) * look * 0.2, 0);
+    applyBoneWorldDelta(b.Neck, 0.08, Math.sin(phaseSec * 0.7) * look, 0);
+    applyBoneWorldDelta(b.UpperLegL, -1.5, 0.08, 0.03);
+    applyBoneWorldDelta(b.UpperLegR, -1.5, -0.08, -0.03);
+    applyBoneWorldDelta(b.LowerLegL, 1.18, 0, 0);
+    applyBoneWorldDelta(b.LowerLegR, 1.18, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.42, 0.1, ARM_DROP);
+    applyBoneWorldDelta(b.LowerArmR, -0.85, 0, 0);
+    applyBoneWorldDelta(b.UpperArmL, -0.42, -0.1, -ARM_DROP);
+    applyBoneWorldDelta(b.LowerArmL, -0.85, 0, 0);
+    return;
+  }
+
+  if (pose === 'duck') {
+    // Half-risen, head lowered under the door frame
+    rig.modelRoot.position.y = rig.baseModelY - 0.2 * hScale;
+    applyBoneWorldDelta(b.Abdomen, 0.42, 0, 0);
+    applyBoneWorldDelta(b.Chest, 0.16, 0, 0);
+    applyBoneWorldDelta(b.Neck, 0.06, 0, 0);
+    applyBoneWorldDelta(b.UpperLegL, -0.98, 0.05, 0.03);
+    applyBoneWorldDelta(b.LowerLegL, 1.3, 0, 0);
+    applyBoneWorldDelta(b.FootL, -0.3, 0, 0);
+    applyBoneWorldDelta(b.UpperLegR, -0.72, -0.05, -0.03);
+    applyBoneWorldDelta(b.LowerLegR, 1.24, 0, 0);
+    applyBoneWorldDelta(b.FootR, -0.42, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.2, 0.06, ARM_DROP - 0.02);
+    applyBoneWorldDelta(b.LowerArmR, -0.5, 0, 0);
+    applyBoneWorldDelta(b.UpperArmL, -0.2, -0.06, -ARM_DROP + 0.02);
+    applyBoneWorldDelta(b.LowerArmL, -0.5, 0, 0);
+    return;
+  }
+
+  if (pose === 'kneel') {
+    // Right knee on the ground, left foot planted in front
+    rig.modelRoot.position.y = rig.baseModelY - rig.kneelDrop;
+    const breath = Math.sin(phaseSec * 1.7) * 0.015;
+    applyBoneWorldDelta(b.Abdomen, 0.16 + breath, 0, 0);
+    applyBoneWorldDelta(b.Chest, 0.1, 0, 0);
+    applyBoneWorldDelta(b.Neck, 0.22, 0, 0);
+    applyBoneWorldDelta(b.UpperLegL, -1.42, 0.16, 0.06);
+    applyBoneWorldDelta(b.LowerLegL, 1.5, 0, 0);
+    applyBoneWorldDelta(b.UpperLegR, 0.02, -0.06, -0.04);
+    applyBoneWorldDelta(b.LowerLegR, 1.58, 0, 0);
+    applyBoneWorldDelta(b.FootR, 0.75, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.5, 0.1, ARM_DROP);
+    applyBoneWorldDelta(b.LowerArmR, -0.6, 0, 0);
+    applyBoneWorldDelta(b.UpperArmL, -0.5, -0.1, -ARM_DROP);
+    applyBoneWorldDelta(b.LowerArmL, -0.6, 0, 0);
+    return;
+  }
+
+  if (pose === 'kneel_low') {
+    // Both knees down, sitting back towards the heels
+    rig.modelRoot.position.y = rig.baseModelY - rig.kneelLowDrop;
+    applyBoneWorldDelta(b.Abdomen, 0.06 + Math.sin(phaseSec * 1.7) * 0.015, 0, 0);
+    applyBoneWorldDelta(b.Chest, 0.05, 0, 0);
+    applyBoneWorldDelta(b.Neck, 0.12, 0, 0);
+    applyBoneWorldDelta(b.UpperLegL, -1.0, 0.14, 0.06);
+    applyBoneWorldDelta(b.UpperLegR, -1.0, -0.14, -0.06);
+    applyBoneWorldDelta(b.LowerLegL, 2.5, 0, 0);
+    applyBoneWorldDelta(b.LowerLegR, 2.5, 0, 0);
+    applyBoneWorldDelta(b.FootL, 0.9, 0, 0);
+    applyBoneWorldDelta(b.FootR, 0.9, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.5, 0.1, ARM_DROP);
+    applyBoneWorldDelta(b.LowerArmR, -0.6, 0, 0);
+    applyBoneWorldDelta(b.UpperArmL, -0.5, -0.1, -ARM_DROP);
+    applyBoneWorldDelta(b.LowerArmL, -0.6, 0, 0);
+    return;
+  }
+
   if (pose === 'cleanup_reach') {
     const reachAmt = customReach > 0 ? customReach : 0.5 + 0.5 * Math.sin(phaseSec * 3.0);
     rig.modelRoot.position.y = rig.baseModelY - 0.09 * reachAmt * hScale;
@@ -658,7 +811,7 @@ export function animateHumanRig(
       ? 0.48
       : pose === 'play_tag'
       ? 0.45
-      : pose === 'carry_walk'
+      : pose === 'carry_walk' || pose === 'carry_both'
       ? 0.32
       : 0.36;
   const s = Math.sin(angle) * g;
@@ -721,6 +874,11 @@ export function animateHumanRig(
     applyBoneWorldDelta(b.LowerArmL, -0.24 - 0.06 * g, 0, 0);
     applyBoneWorldDelta(b.UpperArmR, -0.05 + s * 0.04, 0.04, ARM_DROP - 0.06);
     applyBoneWorldDelta(b.LowerArmR, -0.08, 0, 0);
+  } else if (pose === 'carry_both') {
+    applyBoneWorldDelta(b.UpperArmL, -0.05 - s * 0.04, -0.04, -ARM_DROP + 0.1);
+    applyBoneWorldDelta(b.LowerArmL, -0.08, 0, 0);
+    applyBoneWorldDelta(b.UpperArmR, -0.05 + s * 0.04, 0.04, ARM_DROP - 0.1);
+    applyBoneWorldDelta(b.LowerArmR, -0.08, 0, 0);
   } else if (pose === 'firefighter_advance') {
     // Carrying charged attack nozzle in right arm while jogging purposefully
     applyBoneWorldDelta(b.UpperArmL, sOpp * amp * 0.72, -0.06, -ARM_DROP);
@@ -733,4 +891,138 @@ export function animateHumanRig(
     applyBoneWorldDelta(b.LowerArmL, isRun ? -0.78 * g - 0.22 : -0.24 - 0.12 * g, 0, 0);
     applyBoneWorldDelta(b.LowerArmR, isRun ? -0.78 * g - 0.22 : -0.24 - 0.12 * g, 0, 0);
   }
+}
+
+// ── Hands that really touch things ────────────────────────────────────────────
+// Two-bone arm IK. The torso bends forward (at the hips) only as far as needed
+// for both hands to get within reach.
+
+const ikShoulder = new Vector3();
+const ikElbow = new Vector3();
+const ikWrist = new Vector3();
+const ikDir = new Vector3();
+const ikCur = new Vector3();
+const ikPole = new Vector3();
+const ikGoal = new Vector3();
+const ikHip = new Vector3();
+const ikAxis = new Vector3();
+const ikTmp = new Vector3();
+const ikRootQ = new Quaternion();
+const ikDelta = new Quaternion();
+const ikWorldQ = new Quaternion();
+const ikParentQ = new Quaternion();
+
+function rotateBoneWorld(bone: Object3D, delta: Quaternion): void {
+  bone.getWorldQuaternion(ikWorldQ).premultiply(delta);
+  (bone.parent as Object3D).getWorldQuaternion(ikParentQ).invert();
+  bone.quaternion.copy(ikParentQ.multiply(ikWorldQ));
+  bone.updateWorldMatrix(false, true);
+}
+
+function solveArm(rig: HumanRig, side: 'R' | 'L', target: Vector3): void {
+  const up = rig.bones[`UpperArm${side}`]?.bone;
+  const lo = rig.bones[`LowerArm${side}`]?.bone;
+  const ha = rig.bones[`Hand${side}`]?.bone;
+  if (!up || !lo || !ha) return;
+  up.getWorldPosition(ikShoulder);
+  lo.getWorldPosition(ikElbow);
+  ha.getWorldPosition(ikWrist);
+  const l1 = ikShoulder.distanceTo(ikElbow);
+  const l2 = ikElbow.distanceTo(ikWrist);
+  ikDir.subVectors(target, ikShoulder);
+  const dist = Math.max(Math.abs(l1 - l2) + 0.03, Math.min((l1 + l2) * 0.985, ikDir.length()));
+  ikDir.normalize();
+  ikGoal.copy(ikShoulder).addScaledVector(ikDir, dist);
+
+  // Elbow points down, back and slightly outward
+  rig.root.getWorldQuaternion(ikRootQ);
+  ikPole.set(side === 'R' ? -0.55 : 0.55, -0.8, -0.5).applyQuaternion(ikRootQ);
+  ikPole.addScaledVector(ikDir, -ikPole.dot(ikDir)).normalize();
+  const along = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+  const off = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  ikTmp.copy(ikShoulder).addScaledVector(ikDir, along).addScaledVector(ikPole, off);
+
+  ikCur.subVectors(ikElbow, ikShoulder).normalize();
+  ikTmp.sub(ikShoulder).normalize();
+  rotateBoneWorld(up, ikDelta.setFromUnitVectors(ikCur, ikTmp));
+
+  lo.getWorldPosition(ikElbow);
+  ha.getWorldPosition(ikWrist);
+  ikCur.subVectors(ikWrist, ikElbow).normalize();
+  ikTmp.subVectors(ikGoal, ikElbow).normalize();
+  rotateBoneWorld(lo, ikDelta.setFromUnitVectors(ikCur, ikTmp));
+}
+
+/** `maxBend` limits how far the trunk may lean (radians); past it only the arms stretch. */
+export function reachWithHands(
+  rig: HumanRig,
+  right: Vector3 | null,
+  left: Vector3 | null,
+  maxBend = 1.04
+): void {
+  if (!right && !left) return;
+  rig.root.updateWorldMatrix(true, true);
+  const abdomen = rig.bones.Abdomen?.bone;
+  const chest = rig.bones.Chest?.bone;
+  if (abdomen && chest) {
+    abdomen.getWorldPosition(ikHip);
+    rig.root.getWorldQuaternion(ikRootQ);
+    ikAxis.set(1, 0, 0).applyQuaternion(ikRootQ);
+    let bend = 0;
+    for (const [side, target] of [['R', right], ['L', left]] as const) {
+      const up = rig.bones[`UpperArm${side}`]?.bone;
+      const lo = rig.bones[`LowerArm${side}`]?.bone;
+      const ha = rig.bones[`Hand${side}`]?.bone;
+      if (!target || !up || !lo || !ha) continue;
+      up.getWorldPosition(ikShoulder);
+      lo.getWorldPosition(ikElbow);
+      ha.getWorldPosition(ikWrist);
+      const reach = (ikShoulder.distanceTo(ikElbow) + ikElbow.distanceTo(ikWrist)) * 0.96;
+      ikCur.subVectors(ikShoulder, ikHip);
+      let best = 0;
+      let bestD = Infinity;
+      for (let a = 0; a <= maxBend; a += 0.04) {
+        const d = ikTmp.copy(ikCur).applyAxisAngle(ikAxis, a).add(ikHip).distanceTo(target);
+        if (d < bestD - 1e-4) {
+          bestD = d;
+          best = a;
+        }
+        if (d <= reach) break;
+      }
+      bend = Math.max(bend, best);
+    }
+    if (bend > 0.001) {
+      // Most of the bend comes from the hips, the rest rounds the back
+      rotateBoneWorld(abdomen, ikDelta.setFromAxisAngle(ikAxis, bend * 0.85));
+      rotateBoneWorld(chest, ikDelta.setFromAxisAngle(ikAxis, bend * 0.25));
+    }
+  }
+  if (right) solveArm(rig, 'R', right);
+  if (left) solveArm(rig, 'L', left);
+}
+
+export interface RigSnapshot {
+  y: number;
+  quats: Map<Object3D, Quaternion>;
+}
+
+export function captureRig(rig: HumanRig, into?: RigSnapshot): RigSnapshot {
+  const snap = into ?? { y: 0, quats: new Map<Object3D, Quaternion>() };
+  snap.y = rig.modelRoot.position.y;
+  for (const key in rig.bones) {
+    const bone = rig.bones[key].bone;
+    const q = snap.quats.get(bone);
+    if (q) q.copy(bone.quaternion);
+    else snap.quats.set(bone, bone.quaternion.clone());
+  }
+  return snap;
+}
+
+/** Blend the current pose out of an earlier snapshot (w = 0 → snapshot, 1 → current). */
+export function blendRigFrom(rig: HumanRig, snap: RigSnapshot, w: number): void {
+  rig.modelRoot.position.y = snap.y + (rig.modelRoot.position.y - snap.y) * w;
+  snap.quats.forEach((q, bone) => {
+    ikWorldQ.copy(q).slerp(bone.quaternion, w);
+    bone.quaternion.copy(ikWorldQ);
+  });
 }

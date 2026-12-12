@@ -12,24 +12,25 @@ import {
   Group,
   InstancedMesh,
   Matrix4,
+  Mesh,
   MeshBasicMaterial,
   PlaneGeometry,
   Quaternion,
   ShaderMaterial,
   SRGBColorSpace,
+  Vector2,
   Vector3,
 } from 'three';
-import {
-  CylinderGeometry as BranchCylinderGeometry,
-  MeshStandardMaterial as BranchMaterial,
-} from 'three';
-import { mergeGeometries as mergeBranchGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { getForestLayout } from '@/r3f/environment/forestDistribution';
+import { BurningLimbs } from './BurningLimbs';
+import { Tanker } from './Tanker';
+import { WildfireSmoke } from './WildfireSmoke';
+import { cinematicSky } from './cinematicSky';
 import { cinematicGroundBurn } from './cinematicGroundBurn';
 import { compileObjectAsync } from '@/r3f/environment/asyncShaderCompile';
 import { TERRAIN_SEGMENTS } from '@/r3f/environment/ForestTerrain';
 import { scenePointLights } from '@/r3f/environment/ScenePointLightRig';
 import { sampleCoarseTerrainHeight, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { FALLS_HEAD_POOL, RIVER_GLSL } from '@/r3f/environment/riverMath';
 import { getSmokeSpriteTexture } from '@/r3f/fire/fireTextures';
 import { windDirectionToVector2 } from '@/simulation/wind';
 import { CINEMATIC_FIRE_PARAMS } from './realFireSync';
@@ -41,23 +42,43 @@ function createFlameSpriteTexture(): CanvasTexture {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-
-  // Teardrop overlapping hot core + outer flickering tongues
-  for (let i = 0; i < 6; i++) {
-    const ox = (Math.sin(i * 2.4) * 0.08 + 0.5) * size;
-    const oy = (0.68 - i * 0.07) * size;
-    const r = size * (0.34 - i * 0.042);
-    const grad = ctx.createRadialGradient(ox, oy, r * 0.08, ox, oy, r);
-    grad.addColorStop(0, 'rgba(255, 248, 210, 0.92)');
-    grad.addColorStop(0.35, 'rgba(255, 162, 34, 0.65)');
-    grad.addColorStop(0.75, 'rgba(220, 58, 8, 0.22)');
-    grad.addColorStop(1, 'rgba(180, 20, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(ox, oy, r, 0, Math.PI * 2);
-    ctx.fill();
+  // Ragged tongue of fire: wide hot base, torn edges, thin licking tips
+  const hash = (x: number, y: number) => {
+    const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+    return n - Math.floor(n);
+  };
+  const noise = (x: number, y: number) => {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = (x - ix) * (x - ix) * (3 - 2 * (x - ix));
+    const fy = (y - iy) * (y - iy) * (3 - 2 * (y - iy));
+    const a = hash(ix, iy) + (hash(ix + 1, iy) - hash(ix, iy)) * fx;
+    const b = hash(ix, iy + 1) + (hash(ix + 1, iy + 1) - hash(ix, iy + 1)) * fx;
+    return a + (b - a) * fy;
+  };
+  const step = (a: number, b: number, v: number) => {
+    const k = Math.max(0, Math.min(1, (v - a) / (b - a)));
+    return k * k * (3 - 2 * k);
+  };
+  const img = ctx.createImageData(size, size);
+  for (let py = 0; py < size; py++) {
+    const h = 1 - (py + 0.5) / size;
+    for (let px = 0; px < size; px++) {
+      const u = ((px + 0.5) / size) * 2 - 1;
+      const bend = (noise(h * 3.2, 4.7) - 0.5) * 0.75 * h;
+      const turb = noise(u * 4.2 + 9, h * 5.5) * 0.65 + noise(u * 10 + 3, h * 11) * 0.35;
+      const width = 0.72 * Math.pow(Math.max(0, 1 - h), 0.62) * step(-0.04, 0.16, h);
+      const body = width - Math.abs(u - bend) + (turb - 0.56) * (0.25 + h * 0.75);
+      const a = step(0, 0.3, body) * step(0, 0.1, h) * (1 - step(0.8, 0.97, h));
+      const hot = step(0.12, 0.62, body) * (1 - h * 0.75);
+      const o = (py * size + px) * 4;
+      img.data[o] = 205 + 50 * step(0, 0.35, body);
+      img.data[o + 1] = 52 + 92 * step(0.02, 0.4, body) * (1 - h * 0.4) + 76 * hot;
+      img.data[o + 2] = 8 + 84 * hot * hot;
+      img.data[o + 3] = 225 * a;
+    }
   }
+  ctx.putImageData(img, 0, 0);
   const tex = new CanvasTexture(canvas);
   tex.wrapS = ClampToEdgeWrapping;
   tex.wrapT = ClampToEdgeWrapping;
@@ -139,8 +160,13 @@ function createEmberSpriteTexture(): CanvasTexture {
 }
 import {
   CAMPFIRE_POS,
+  BUCKET_HEIGHT,
   EMBER_LANDING_POS,
-  evaluateHelicopterPose,
+  HOSE_TARGETS,
+  bucketDrip,
+  evaluateBucketPose,
+  headPoolWash,
+  hoseTargetFlame,
   type CinematicStoryState,
 } from './timeline';
 
@@ -149,40 +175,7 @@ const WILDFIRE_CENTER_X = EMBER_LANDING_POS[0] + CINEMATIC_WIND.x * 15.0;
 const WILDFIRE_CENTER_Z = EMBER_LANDING_POS[2] + CINEMATIC_WIND.z * 15.0;
 
 const GRASS_FIRE_FLAMES = 72;
-const MAX_FALLING_BRANCHES = 22;
-
-interface BurningBranch {
-  ax: number; // attachment point on the trunk
-  ay: number;
-  az: number;
-  yaw: number;
-  groundY: number;
-  tIgnite: number; // limb catches fire
-  tBreak: number; // limb snaps off
-  fallT: number; // seconds to reach the ground
-  spin: number;
-  length: number;
-}
-
-/** Charred limb: tapered bough (pivot at the trunk end, pointing +X) with a side twig. */
-function buildBranchGeometry() {
-  const bough = new BranchCylinderGeometry(0.045, 0.11, 1.9, 6, 1);
-  bough.rotateZ(-Math.PI / 2);
-  bough.translate(0.95, 0, 0);
-  const twig = new BranchCylinderGeometry(0.018, 0.04, 0.7, 5, 1);
-  twig.rotateZ(-Math.PI / 2 + 0.7);
-  twig.translate(1.35, 0.2, 0.04);
-  const twig2 = new BranchCylinderGeometry(0.015, 0.035, 0.5, 5, 1);
-  twig2.rotateZ(-Math.PI / 2 - 0.5);
-  twig2.rotateX(0.6);
-  twig2.translate(0.8, -0.1, -0.12);
-  const merged = mergeBranchGeometries([bough, twig, twig2], false);
-  bough.dispose();
-  twig.dispose();
-  twig2.dispose();
-  return merged ?? new BranchCylinderGeometry(0.05, 0.1, 1.9, 6);
-}
-
+const HOSE_FLAMES = 13; // per hose target
 interface FireClusterNode {
   x: number;
   z: number;
@@ -241,7 +234,9 @@ const SCORCH_FRAG = `
   uniform float uCharAmount;
   uniform float uHotEmbers;
   uniform float uTime;
+  uniform vec2 uCentre;
   varying vec2 vLocalXZ;
+  ${RIVER_GLSL}
 
   float h(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
@@ -267,6 +262,8 @@ const SCORCH_FRAG = `
     float radiusMax = clamp(uCharAmount * 1.12, 0.0, 1.12);
     vec2 edgeFade = 1.0 - smoothstep(vec2(19.0, 21.0), vec2(26.5, 28.5), abs(vLocalXZ));
     float mask = (1.0 - smoothstep(radiusMax * 0.45, max(0.02, radiusMax + edge), dist)) * edgeFade.x * edgeFade.y;
+    // the fire stops at the river
+    mask *= smoothstep(0.6, 2.4, riverBank(vLocalXZ + uCentre));
     if (mask < 0.02 || uCharAmount < 0.02) discard;
 
     float ciderA = n(vLocalXZ * 3.8);
@@ -280,10 +277,38 @@ const SCORCH_FRAG = `
   }
 `;
 
+const WASH_VERT = /* glsl */ `
+  varying vec2 vP;
+  void main() {
+    vP = position.xy * 2.0;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const WASH_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uStrength;
+  varying vec2 vP;
+  void main() {
+    float r = length(vP);
+    float a = atan(vP.y, vP.x);
+    float wob = sin(a * 5.0 + uTime * 1.3) * 0.02 + sin(a * 11.0 - uTime * 2.1) * 0.012;
+    float rings = sin((r + wob) * 46.0 - uTime * 9.0) * 0.5 + 0.5;
+    float broken = 0.55 + 0.45 * sin(a * 23.0 + r * 30.0 + uTime * 3.0);
+    float alpha = pow(rings, 3.0) * broken * smoothstep(0.06, 0.22, r) * (1.0 - smoothstep(0.35, 1.0, r));
+    alpha += (1.0 - smoothstep(0.02, 0.12, r)) * 0.35;
+    gl_FragColor = vec4(vec3(0.62, 0.70, 0.73), alpha * 0.5 * uStrength);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 export interface CinematicEffectsProps {
   storyRef: React.MutableRefObject<CinematicStoryState>;
+  /** Story seconds. */
   elapsedRef: React.MutableRefObject<number>;
-  heliPosRef: React.MutableRefObject<Vector3>;
+  /** Film seconds, for the tanker sequence. */
+  filmRef: React.MutableRefObject<number>;
   hoseOriginsRef: React.MutableRefObject<Vector3[]>;
   hoseTargetsRef: React.MutableRefObject<Vector3[]>;
 }
@@ -291,32 +316,12 @@ export interface CinematicEffectsProps {
 export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   storyRef,
   elapsedRef,
-  heliPosRef,
+  filmRef,
   hoseOriginsRef,
   hoseTargetsRef,
 }) => {
   const { camera, gl, scene } = useThree();
   const groupRef = useRef<Group | null>(null);
-  const branchRef = useRef<InstancedMesh | null>(null);
-  const branchesRef = useRef<BurningBranch[] | null>(null);
-  const branchGeo = useMemo(() => buildBranchGeometry(), []);
-  const branchMat = useMemo(
-    () =>
-      new BranchMaterial({
-        color: '#1b1510',
-        roughness: 0.95,
-        emissive: '#ff4d12',
-        emissiveIntensity: 0.55,
-      }),
-    []
-  );
-  useEffect(
-    () => () => {
-      branchGeo.dispose();
-      branchMat.dispose();
-    },
-    [branchGeo, branchMat]
-  );
   const textures = useMemo(
     () => ({
       smokeTexture: getSmokeSpriteTexture(),
@@ -336,6 +341,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
   const waterDropsRef = useRef<InstancedMesh | null>(null);
   const steamCloudsRef = useRef<InstancedMesh | null>(null);
   const hoseDropsRef = useRef<InstancedMesh | null>(null);
+  const washRingsRef = useRef<Mesh | null>(null);
+  const wildfireCentre = useMemo(() => new Vector3(WILDFIRE_CENTER_X, 20, WILDFIRE_CENTER_Z), []);
   const heroEmberRef = useRef<InstancedMesh | null>(null);
 
   const unitPlaneGeo = useMemo(() => new PlaneGeometry(1, 1), []);
@@ -373,6 +380,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           uCharAmount: { value: 0 },
           uHotEmbers: { value: 0 },
           uTime: { value: 0 },
+          uCentre: { value: new Vector2(WILDFIRE_CENTER_X, WILDFIRE_CENTER_Z) },
         },
       }),
     []
@@ -443,32 +451,45 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     [textures]
   );
 
-  const steamMat = useMemo(
+  const steamMat = useMemo(() => {
+    const mat = new MeshBasicMaterial({
+      map: textures.smokeTexture,
+      color: '#e2e8f0',
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+    });
+    // Instance colour carries opacity, so clouds dissolve instead of shrinking into discs
+    mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        '#ifdef USE_COLOR\n  diffuseColor.a *= vColor.r;\n#endif'
+      );
+    };
+    mat.customProgramCacheKey = () => 'steam-fade-v1';
+    return mat;
+  }, [textures]);
+  const washMat = useMemo(
     () =>
-      new MeshBasicMaterial({
-        map: textures.smokeTexture,
-        color: '#e2e8f0',
+      new ShaderMaterial({
+        vertexShader: WASH_VERT,
+        fragmentShader: WASH_FRAG,
         transparent: true,
-        opacity: 0.3,
         depthWrite: false,
+        uniforms: { uTime: { value: 0 }, uStrength: { value: 0 } },
       }),
-    [textures]
+    []
   );
+  const steamFade = useMemo(() => new Color(), []);
 
   const dummyMat = useMemo(() => new Matrix4(), []);
   const dummyPos = useMemo(() => new Vector3(), []);
   const dummyQuat = useMemo(() => new Quaternion(), []);
   const rollQuat = useMemo(() => new Quaternion(), []);
-  const branchQuat = useMemo(() => new Quaternion(), []);
-  const branchYawQuat = useMemo(() => new Quaternion(), []);
-  const branchPitchQuat = useMemo(() => new Quaternion(), []);
-  const branchRollQuat = useMemo(() => new Quaternion(), []);
-  const branchUp = useMemo(() => new Vector3(0, 1, 0), []);
-  const branchSide = useMemo(() => new Vector3(0, 0, 1), []);
-  const branchAlong = useMemo(() => new Vector3(1, 0, 0), []);
   const camInvQuat = useMemo(() => new Quaternion(), []);
   const hoseQuat = useMemo(() => new Quaternion(), []);
   const hoseTangent = useMemo(() => new Vector3(), []);
+  const hoseView = useMemo(() => new Vector3(), []);
 
   // Film over / replay: grass must not stay burned
   useEffect(
@@ -499,6 +520,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       waterMat.dispose();
       hoseWaterMat.dispose();
       steamMat.dispose();
+      washMat.dispose();
       textures.flameTexture.dispose();
       textures.emberTexture.dispose();
       textures.waterStreakTexture.dispose();
@@ -513,6 +535,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     waterMat,
     hoseWaterMat,
     steamMat,
+    washMat,
     textures.flameTexture,
     textures.emberTexture,
     textures.waterStreakTexture,
@@ -688,6 +711,24 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           ff.setMatrixAt(count++, dummyMat);
         }
       }
+      // The patches the ground crew is fighting: burning undergrowth that sinks under the water
+      for (let h = 0; h < HOSE_TARGETS.length; h++) {
+        const left = hoseTargetFlame(h, t);
+        if (left < 0.04) continue;
+        for (let i = 0; i < HOSE_FLAMES; i++) {
+          const r = Math.sqrt((i + 0.5) / HOSE_FLAMES) * 2.3;
+          const fx = HOSE_TARGETS[h][0] + Math.cos(i * 2.3999 + h) * r * 1.25;
+          const fz = HOSE_TARGETS[h][1] + Math.sin(i * 2.3999 + h) * r * 0.8;
+          const size =
+            (1.25 + 1.5 * (1 - r / 2.5) + 0.5 * Math.sin(i * 7.3)) *
+            left * (0.84 + 0.16 * Math.sin(waveT * 9.1 + i * 2.7 + h));
+          if (size < 0.12) continue;
+          dummyPos.set(fx, sampleTerrainHeight(fx, fz) + size * 0.46, fz);
+          dummyScale.set(size * 0.72, size * 1.15, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          ff.setMatrixAt(count++, dummyMat);
+        }
+      }
       ff.count = count;
       ff.visible = count > 0;
       if (count > 0) ff.instanceMatrix.needsUpdate = true;
@@ -703,6 +744,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     // 5. Buoyant Wind-Sheared Smoke Plumes (from Campfire initially + Wildfire column)
     const sm = smokePlumeRef.current;
     if (sm) {
+      smokeMat.opacity = 0.28 * (1 - 0.85 * cinematicSky.fireGlow * Math.min(1, Math.max(0, (camera.position.distanceTo(wildfireCentre) - 70) / 80)));
       let count = 0;
       // Campfire gentle smoke wisps across Scenes 01–04
       if (story.campfireLevel > 0.08) {
@@ -799,7 +841,6 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
     }
 
     // 7. Volumetric Helicopter Water Deluge Cascade (ballistic drop from exact Bambi release valve + strict ground impact expiry)
-    void heliPosRef;
     const wd = waterDropsRef.current;
     if (wd) {
       let count = 0;
@@ -813,10 +854,8 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           if (age <= 0 || age >= 2.2) continue;
 
           // Release position locked to helicopter Bambi valve at exact release timestamp (detached from later flight)
-          const relPose = evaluateHelicopterPose(releaseT);
-          const valveX = relPose.pos[0];
-          const valveY = relPose.pos[1] - 4.1;
-          const valveZ = relPose.pos[2];
+          const [valveX, shackleY, valveZ] = evaluateBucketPose(releaseT).pos;
+          const valveY = shackleY - BUCKET_HEIGHT;
 
           const ang = (i * 2.3999) % (Math.PI * 2);
           const radial = Math.sqrt((i % 13) / 12);
@@ -839,6 +878,22 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           wd.setMatrixAt(count++, dummyMat);
         }
       }
+      // The full bucket leaves the pool streaming with water
+      const drip = bucketDrip(t);
+      if (drip > 0.01) {
+        for (let i = 0; i < 46; i++) {
+          const age = ((waveT * 1.25 + i * 0.618) % 1) * 0.95;
+          const [bx, by, bz] = evaluateBucketPose(t - age * 0.6).pos;
+          const ang = i * 2.3999;
+          const r = 0.62 + age * 0.35;
+          const wy = by - 1.5 - age * 1.6 - 4.9 * age * age;
+          if (t < 160.9 && wy < FALLS_HEAD_POOL[1]) continue;
+          dummyPos.set(bx + Math.cos(ang) * r, wy, bz + Math.sin(ang) * r);
+          dummyScale.set(0.1 + age * 0.12, (0.5 + age * 1.1) * drip, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          wd.setMatrixAt(count++, dummyMat);
+        }
+      }
       wd.count = count;
       wd.visible = count > 0;
       if (count > 0) wd.instanceMatrix.needsUpdate = true;
@@ -857,8 +912,10 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           const wz = WILDFIRE_CENTER_Z + Math.sin(ang) * dist;
           const wy = sampleTerrainHeight(wx, wz) + 2.5 + cycle * 16.5;
           const fade = Math.sin(cycle * Math.PI) * story.suppressionSteam;
-          const sc = (9.5 + cycle * 18.0) * fade;
-          if (sc < 0.3) continue;
+          const sc = 8.0 + cycle * 18.0;
+          if (fade < 0.02) continue;
+          steamFade.setRGB(fade, fade, fade);
+          st.setColorAt(count, steamFade);
           dummyPos.set(wx, wy, wz);
           rollQuat.setFromAxisAngle(rollAxis, i * 0.85 - waveT * 0.25);
           dummyScale.set(sc * 1.2, sc * 0.9, 1);
@@ -866,9 +923,57 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           st.setMatrixAt(count++, dummyMat);
         }
       }
+      // Steam where the hose jets strike
+      if (story.hoseStreamLevel > 0.05) {
+        for (let i = 0; i < 24; i++) {
+          const [hx, hz] = HOSE_TARGETS[i % 3];
+          const cycle = (waveT * 0.42 + i * 0.618) % 1;
+          const fade = Math.sin(cycle * Math.PI) * story.hoseStreamLevel * 0.85;
+          if (fade < 0.02) continue;
+          const wx = hx + Math.sin(i * 4.1) * 1.3 + cycle * 1.6 * CINEMATIC_WIND.x;
+          const wz = hz + Math.cos(i * 2.9) * 1.3 + cycle * 1.6 * CINEMATIC_WIND.z;
+          steamFade.setRGB(fade, fade, fade);
+          st.setColorAt(count, steamFade);
+          dummyPos.set(wx, sampleTerrainHeight(wx, wz) + 0.5 + cycle * 5.5, wz);
+          const sc = 1.6 + cycle * 4.4;
+          rollQuat.setFromAxisAngle(rollAxis, i * 0.9 + waveT * 0.2);
+          rotQuatScratch.copy(dummyQuat).multiply(rollQuat);
+          dummyScale.set(sc, sc, 1);
+          dummyMat.compose(dummyPos, rotQuatScratch, dummyScale);
+          st.setMatrixAt(count++, dummyMat);
+        }
+      }
+      // Rotor wash tears spray off the pool above the falls
+      const wash = headPoolWash(t);
+      if (wash > 0.01) {
+        for (let i = 0; i < 44; i++) {
+          const cycle = (waveT * 0.9 + i * 0.618) % 1;
+          const ang = i * 2.3999 + cycle * 0.5;
+          const r = 3.2 + cycle * 8.5;
+          const fade = Math.sin(cycle * Math.PI) * wash * 0.6;
+          if (fade < 0.02) continue;
+          steamFade.setRGB(fade, fade, fade);
+          st.setColorAt(count, steamFade);
+          dummyPos.set(
+            FALLS_HEAD_POOL[0] + Math.cos(ang) * r,
+            FALLS_HEAD_POOL[1] + 0.25 + cycle * 0.9,
+            FALLS_HEAD_POOL[2] + Math.sin(ang) * r
+          );
+          dummyScale.set(1.6 + cycle * 3.4, 0.7 + cycle * 1.5, 1);
+          dummyMat.compose(dummyPos, dummyQuat, dummyScale);
+          st.setMatrixAt(count++, dummyMat);
+        }
+      }
+      const pool = washRingsRef.current;
+      if (pool) {
+        pool.visible = wash > 0.01;
+        washMat.uniforms.uStrength.value = wash;
+        washMat.uniforms.uTime.value = waveT;
+      }
       st.count = count;
       st.visible = count > 0;
       if (count > 0) st.instanceMatrix.needsUpdate = true;
+      if (st.instanceColor) st.instanceColor.needsUpdate = true;
     }
 
     // 9. Ground Crew Parabolic Water Hose Jet Streams (Scene 07: 36.6s - 40.8s)
@@ -898,13 +1003,18 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
             const wz = orig.z + dzh * s + Math.cos(p * 2.7 + waveT * 8) * 0.22 * fray;
             const arcLift = Math.sin(s * Math.PI) * 2.8;
             const wy = orig.y + dyh * s + arcLift;
-            // arc tangent, projected into the view plane to orient the streak
+            // Direction of the arc on screen, perspective included: without it a
+            // jet passing close to the lens breaks up into crosswise dashes
             hoseTangent.set(dxh, dyh + Math.cos(s * Math.PI) * Math.PI * 2.8, dzh);
             hoseTangent.applyQuaternion(camInvQuat);
-            const ang = Math.atan2(hoseTangent.y, hoseTangent.x) - Math.PI / 2;
+            hoseView.set(wx, wy, wz).sub(camera.position).applyQuaternion(camInvQuat);
+            const depth = Math.max(0.3, -hoseView.z);
+            const sx = hoseTangent.x + (hoseView.x * hoseTangent.z) / depth;
+            const sy = hoseTangent.y + (hoseView.y * hoseTangent.z) / depth;
+            const ang = Math.atan2(sy, sx) - Math.PI / 2;
             rollQuat.setFromAxisAngle(rollAxis, ang);
             const width = (0.11 + fray * 0.75) * story.hoseStreamLevel;
-            const segLen = (arcLen / segs) * 3.2 * story.hoseStreamLevel;
+            const segLen = (Math.max(Math.hypot(sx, sy), arcLen * 0.12) / segs) * 3.2 * story.hoseStreamLevel;
             dummyPos.set(wx, wy, wz);
             dummyScale.set(width, segLen + fray * 0.6, 1);
             hoseQuat.copy(dummyQuat).multiply(rollQuat);
@@ -916,99 +1026,6 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       hd.count = count;
       hd.visible = count > 0;
       if (count > 0) hd.instanceMatrix.needsUpdate = true;
-    }
-    // 10. Burning limbs: sag as the fire weakens them, snap, tumble down, smoulder on the ground
-    const br = branchRef.current;
-    if (br) {
-      if (!branchesRef.current) {
-        try {
-          const layout = getForestLayout();
-          const picked: BurningBranch[] = [];
-          for (let i = 0; i < layout.treeCount && picked.length < MAX_FALLING_BRANCHES; i++) {
-            const x = layout.treePositions[i * 3];
-            const z = layout.treePositions[i * 3 + 2];
-            // trees the film's fire front actually runs through
-            if (x < 2 || x > 30 || z < 58 || z > 90) continue;
-            let best = 1e9;
-            let delay = 1;
-            for (const node of FIRE_CLUSTER_NODES) {
-              const d = (node.x - x) ** 2 + (node.z - z) ** 2;
-              if (d < best) {
-                best = d;
-                delay = node.ignitionDelay;
-              }
-            }
-            if (best > 36) continue;
-            const r = Math.sin(i * 91.7) * 43758.5453;
-            const rnd = r - Math.floor(r);
-            const groundY = layout.treePositions[i * 3 + 1];
-            const ay = groundY + 3.2 + rnd * 4.5 * Math.min(1.4, layout.treeScalesY[i]);
-            const tIgnite = 102.8 + delay * 26 + 1.5;
-            picked.push({
-              ax: x,
-              ay,
-              az: z,
-              yaw: rnd * Math.PI * 2,
-              groundY,
-              tIgnite,
-              tBreak: tIgnite + 3.5 + rnd * 9,
-              fallT: Math.sqrt((2 * Math.max(0.5, ay - groundY - 0.1)) / 9.81),
-              spin: (rnd - 0.5) * 5,
-              length: 0.75 + rnd * 0.6,
-            });
-          }
-          branchesRef.current = picked;
-        } catch {
-          // forest layout not hydrated yet
-        }
-      }
-      let bCount = 0;
-      const list = branchesRef.current;
-      if (list && story.emberLanded) {
-        for (const b of list) {
-          if (t < b.tIgnite) continue;
-          let droop: number;
-          let px = b.ax;
-          let py = b.ay;
-          let pz = b.az;
-          let tumble = 0;
-          let roll = 0;
-          const dirX = Math.cos(b.yaw);
-          const dirZ = -Math.sin(b.yaw);
-          if (t < b.tBreak) {
-            // fibres burn through: the limb sags lower and lower, shuddering in the updraft
-            const k = (t - b.tIgnite) / (b.tBreak - b.tIgnite);
-            droop = 0.08 + k * k * 0.55 + Math.sin(t * 13 + b.yaw * 5) * 0.035 * k;
-          } else {
-            const dt = Math.min(t - b.tBreak, b.fallT);
-            droop = 0.63;
-            // free fall, drifting away from the trunk and tumbling end over end
-            px += dirX * (0.6 + dt * 0.9);
-            pz += dirZ * (0.6 + dt * 0.9);
-            py = b.ay - 0.5 * 9.81 * dt * dt;
-            tumble = dt * (2.2 + Math.abs(b.spin) * 0.3);
-            roll = dt * b.spin;
-            if (t - b.tBreak >= b.fallT) {
-              // landed: lies across the burnt litter
-              py = sampleTerrainHeight(px, pz) + 0.09;
-              tumble = 0;
-              droop = -0.04;
-              roll = b.spin * 0.3;
-            }
-          }
-          branchYawQuat.setFromAxisAngle(branchUp, b.yaw);
-          branchPitchQuat.setFromAxisAngle(branchSide, -(droop + tumble));
-          branchRollQuat.setFromAxisAngle(branchAlong, roll);
-          branchQuat.copy(branchYawQuat).multiply(branchPitchQuat).multiply(branchRollQuat);
-          dummyPos.set(px, py, pz);
-          dummyScale.set(b.length, b.length, b.length);
-          dummyMat.compose(dummyPos, branchQuat, dummyScale);
-          br.setMatrixAt(bCount++, dummyMat);
-        }
-      }
-      br.count = bCount;
-      br.visible = bCount > 0;
-      if (bCount > 0) br.instanceMatrix.needsUpdate = true;
     }
     void tmpColor;
   });
@@ -1032,13 +1049,13 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
 
   return (
     <group ref={groupRef} visible={false} name="cinematic-story-effects">
-      {/* Burning limbs that sag, snap and fall */}
-      <instancedMesh
-        ref={branchRef}
-        args={[branchGeo, branchMat, MAX_FALLING_BRANCHES]}
-        frustumCulled={false}
-        castShadow={false}
+      <BurningLimbs
+        elapsedRef={elapsedRef}
+        flameTexture={textures.flameTexture}
+        emberTexture={textures.emberTexture}
       />
+      <WildfireSmoke elapsedRef={elapsedRef} />
+      <Tanker filmRef={filmRef} />
       {/* Terrain-hugging dynamic charred burn patch under expanding wildfire */}
       <mesh position={[WILDFIRE_CENTER_X, 0, WILDFIRE_CENTER_Z]} geometry={scorchGeo} material={scorchMat} />
 
@@ -1066,7 +1083,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       {/* Expanding wildfire flames */}
       <instancedMesh
         ref={fireFlamesRef}
-        args={[unitPlaneGeo, flameMat, 64]}
+        args={[unitPlaneGeo, flameMat, 64 + HOSE_FLAMES * 3]}
         frustumCulled={false}
       />
 
@@ -1087,14 +1104,26 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       {/* Volumetric Helicopter water drop curtain */}
       <instancedMesh
         ref={waterDropsRef}
-        args={[unitPlaneGeo, waterMat, 200]}
+        args={[unitPlaneGeo, waterMat, 240]}
         frustumCulled={false}
+      />
+
+      {/* Ripples pushed outward by the rotor wash on the pool above the falls */}
+      <mesh
+        ref={washRingsRef}
+        position={[FALLS_HEAD_POOL[0], FALLS_HEAD_POOL[1] + 0.1, FALLS_HEAD_POOL[2]]}
+        rotation-x={-Math.PI / 2}
+        scale={30}
+        geometry={unitPlaneGeo}
+        material={washMat}
+        renderOrder={2}
+        visible={false}
       />
 
       {/* Suppression steam clouds */}
       <instancedMesh
         ref={steamCloudsRef}
-        args={[unitPlaneGeo, steamMat, 48]}
+        args={[unitPlaneGeo, steamMat, 112]}
         frustumCulled={false}
       />
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { distanceToRiverBank } from '@/r3f/environment/riverMath';
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
@@ -17,7 +18,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GRID_SIZE, gridToWorldCenter } from '@/lib/worldGrid';
-import { createSeededRng, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { createSeededRng, distanceToAccessRoadMeters, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import { sampleDeterministicWind } from '@/simulation/wind';
 import { fireRuntimeState, RUNTIME_TOTAL_CELLS } from '@/store/fireRuntimeState';
 import { useForestInitStore } from '@/store/forestInitStore';
@@ -112,14 +113,16 @@ const FLAME_FRAGMENT_SHADER = /* glsl */ `
     float h = clamp(vUv.y, 0.0, 1.0);
 
     float scrollSpeed = 2.6 + fract(vPhase) * 1.4 + vKind * 0.4;
-    vec2 noiseUv = vec2(vUv.x * 3.4 + vPhase * 1.37, vUv.y * 2.8 - uTime * scrollSpeed);
+    // Tall trunk flames need finer, stretched tongues or they read as one flat blob
+    vec2 grain = mix(vec2(3.4, 2.8), vec2(6.2, 4.6), step(0.5, vKind));
+    vec2 noiseUv = vec2(vUv.x * grain.x + vPhase * 1.37, vUv.y * grain.y - uTime * scrollSpeed);
     float n1 = fbmFlame(noiseUv);
     float n2 = fbmFlame(noiseUv * 1.9 + vec2(-uTime * 0.65, -uTime * 1.7));
     float turb = n1 * 0.65 + n2 * 0.35;
 
     float radialMask = 1.0 - smoothstep(0.1, 0.9 - h * 0.46, xDist + (0.5 - turb) * 0.46);
-    float heightFade = smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.42, 0.96, h + (0.48 - turb) * 0.44));
-    float breakup = smoothstep(0.24 + h * 0.25, 0.72, turb + (1.0 - h) * 0.36);
+    float heightFade = smoothstep(0.0, 0.05, h) * (1.0 - smoothstep(0.42, 0.96, h + (0.48 - turb) * 0.44));
+    float breakup = smoothstep(0.3 + h * 0.26, 0.82, turb + (1.0 - h) * 0.28);
     float alpha = radialMask * heightFade * breakup;
 
     if (alpha < 0.05) discard;
@@ -127,14 +130,18 @@ const FLAME_FRAGMENT_SHADER = /* glsl */ `
     float temp = clamp(alpha * 1.15 + (1.0 - h) * 0.34 + vIntensity * 0.18, 0.0, 1.2);
     vec3 darkRed   = vec3(0.48, 0.04, 0.005);
     vec3 flameRed  = vec3(0.88, 0.18, 0.015);
-    vec3 midOrange = vec3(0.98, 0.42, 0.04);
-    vec3 warmGold  = vec3(1.0, 0.76, 0.22);
+    vec3 midOrange = vec3(1.0, 0.3, 0.03);
+    vec3 warmGold  = vec3(1.0, 0.54, 0.14);
 
     vec3 col = mix(darkRed, flameRed, smoothstep(0.08, 0.38, temp));
     col = mix(col, midOrange, smoothstep(0.35, 0.72, temp));
-    col = mix(col, warmGold, smoothstep(0.75, 1.15, temp));
+    col = mix(col, warmGold, smoothstep(0.82, 1.2, temp) * (1.0 - h * 0.7));
+    // Dark gaps inside the flame body
+    col *= 0.5 + 0.75 * smoothstep(0.3, 0.62, n2);
 
     float alphaOut = clamp(alpha * (0.78 + vIntensity * 0.22), 0.0, 0.88);
+    // Planes overlap additively: keep each layer modest so the sum stays orange, not flat yellow
+    alphaOut *= mix(0.8, 0.46, step(0.5, vKind));
     gl_FragColor = vec4(col * (0.95 + vIntensity * 0.28), alphaOut);
   }
 `;
@@ -154,7 +161,8 @@ function buildFlameTongueClusterGeometry(): BufferGeometry {
 
     for (let r = 0; r <= rows; r++) {
       const v = r / rows;
-      const width = 0.85 * Math.sin(Math.pow(v, 0.75) * Math.PI * 0.86 + 0.14);
+      // Wide at the ground, narrowing to a tip (a pinched base reads as a floating ball)
+      const width = 0.06 + 0.84 * Math.min(1, 0.78 + v * 1.2) * Math.pow(1 - v, 0.6);
       const bowZ = Math.sin(v * Math.PI) * (p === 0 ? 0.12 : -0.1);
       for (let c = 0; c <= cols; c++) {
         const u = c / cols;
@@ -381,6 +389,7 @@ export const FireRenderer: React.FC = () => {
         const phase = subCellOffsets[baseOff + s * 3 + 2];
         const wx = center.x + ox;
         const wz = center.z + oz;
+        if (distanceToRiverBank(wx, wz) < 1.2 || distanceToAccessRoadMeters(wx, wz) < 4.5) continue; // water and bare road do not burn
         const wy = sampleTerrainHeight(wx, wz) - 0.14;
 
         const wScale = (2.1 + intensity * 2.1) * (0.8 + (phase % 0.45)) * groundProxyScale;

@@ -10,6 +10,9 @@
 
 import { Vector3 } from 'three';
 import { useSimulationStore } from '@/store/simulationStore';
+import { FALLS_FRONT_Z, FALLS_X, distanceToRiverBank } from '@/r3f/environment/riverMath';
+import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { LIMBS } from './limbMotion';
 import {
   CAMPFIRE_POS,
   EMBER_LANDING_POS,
@@ -87,6 +90,10 @@ export interface CinematicAudioMotionCues {
   birdFlushActive?: boolean;
   wildlifeFleeIntensity?: number;
   peacefulWildlifeNearby?: boolean;
+  /** Water bomber: loudness at the lens, Doppler factor, water coming down. */
+  tankerLevel?: number;
+  tankerDoppler?: number;
+  tankerWater?: number;
 }
 
 export class CinematicAudioEngine {
@@ -95,6 +102,8 @@ export class CinematicAudioEngine {
   private masterGain: GainNode | null = null;
 
   // Forest & Atmosphere
+  private tankerGain: GainNode | null = null;
+  private tankerOscs: OscillatorNode[] = [];
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private forestBedGain: GainNode | null = null;
@@ -123,6 +132,8 @@ export class CinematicAudioEngine {
   private rotorGain: GainNode | null = null;
   private rotorSource: AudioBufferSourceNode | null = null;
   private delugeGain: GainNode | null = null;
+  private riverGain: GainNode | null = null;
+  private fallsGain: GainNode | null = null;
   private hoseGain: GainNode | null = null;
   private steamGain: GainNode | null = null;
   private radioStaticGain: GainNode | null = null;
@@ -142,6 +153,9 @@ export class CinematicAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private lastTSec: number | null = null;
   private disposed = false;
+
+  private lastLimbT: number | null = null;
+  private readonly limbVec = new Vector3();
 
   // Edge & cadence triggers (all reset cleanly in resetForSeek)
   private lastBirdTrigger = -10;
@@ -455,6 +469,49 @@ export class CinematicAudioEngine {
       this.persistentNodes.push(delugeSrc);
       this.delugeGain = delugeGain;
 
+      // River babble (brighter) & distant waterfall thunder (deep)
+      const waterBed = (low: number, high: number, offset: number): GainNode => {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        src.loop = true;
+        const lp = this.trackNode(ctx.createBiquadFilter());
+        lp.type = 'lowpass';
+        lp.frequency.value = low;
+        const hp = this.trackNode(ctx.createBiquadFilter());
+        hp.type = 'highpass';
+        hp.frequency.value = high;
+        const g = this.trackNode(ctx.createGain());
+        g.gain.value = 0.0;
+        src.connect(hp).connect(lp).connect(g).connect(comp);
+        src.start(0, offset);
+        this.scheduledSources.push(src);
+        this.persistentNodes.push(src);
+        return g;
+      };
+      // Two turboprops: slightly detuned blade tones that beat against each other
+      const tankerGain = this.trackNode(ctx.createGain());
+      tankerGain.gain.value = 0.0;
+      const tankerLow = this.trackNode(ctx.createBiquadFilter());
+      tankerLow.type = 'lowpass';
+      tankerLow.frequency.value = 720;
+      tankerLow.connect(tankerGain).connect(comp);
+      this.tankerOscs = [79, 80.6, 158.7].map((f, i) => {
+        const osc = ctx.createOscillator();
+        osc.type = i === 2 ? 'triangle' : 'sawtooth';
+        osc.frequency.value = f;
+        const g = this.trackNode(ctx.createGain());
+        g.gain.value = i === 2 ? 0.5 : 0.42;
+        osc.connect(g).connect(tankerLow);
+        osc.start();
+        this.scheduledSources.push(osc);
+        this.persistentNodes.push(osc);
+        return osc;
+      });
+      this.tankerGain = tankerGain;
+
+      this.riverGain = waterBed(1900, 420, 0.3);
+      this.fallsGain = waterBed(620, 45, 0.9);
+
       // 5c. Ground Hose Pressurized Jet Spray
       const hoseSrc = ctx.createBufferSource();
       hoseSrc.buffer = noiseBuf;
@@ -540,6 +597,7 @@ export class CinematicAudioEngine {
   }
 
   public resetForSeek(tSec: number): void {
+    this.lastLimbT = tSec;
     this.lastBirdTrigger = -10;
     this.nextBirdInterval = 2.4;
     this.lastFootstepT = -10;
@@ -802,6 +860,75 @@ export class CinematicAudioEngine {
       this.trackOneShot(osc, [osc, g]);
       osc.start(start);
       osc.stop(start + dur + 0.015);
+    }
+  }
+
+  /** A thick limb tearing: creak, a run of sharp snaps, then the big crack. */
+  private triggerLimbCrack(level: number): void {
+    if (!this.ctx || !this.compressor || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const snap = (at: number, dur: number, freq: number, q: number, peak: number) => {
+      if (!this.ctx || !this.compressor) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq, now + at);
+      bp.frequency.exponentialRampToValueAtTime(Math.max(120, freq * 0.45), now + at + dur);
+      bp.Q.value = q;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now + at);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.001, peak * level), now + at + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + at + dur);
+      src.connect(bp).connect(g).connect(this.compressor);
+      this.trackOneShot(src, [src, bp, g]);
+      src.start(now + at, Math.random() * 1.2, dur + 0.02);
+    };
+    snap(0.0, 0.09, 2600, 0.8, 2.2);
+    snap(0.0, 0.16, 620, 0.9, 2.4);
+    for (let i = 0; i < 7; i++) {
+      snap(0.07 + i * 0.062 + Math.random() * 0.03, 0.035 + Math.random() * 0.03, 1500 + Math.random() * 2200, 1.4, 0.7 + i * 0.1);
+    }
+    snap(0.56, 0.13, 3100, 0.7, 2.8);
+    snap(0.56, 0.26, 480, 0.8, 3.0);
+  }
+
+  /** The limb hitting the ground: low thump, dull wood knock and falling debris. */
+  private triggerLimbThud(level: number): void {
+    if (!this.ctx || !this.compressor || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(92, now);
+    osc.frequency.exponentialRampToValueAtTime(36, now + 0.3);
+    og.gain.setValueAtTime(0.0001, now);
+    og.gain.exponentialRampToValueAtTime(Math.max(0.001, 1.1 * level), now + 0.008);
+    og.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+    osc.connect(og).connect(this.compressor);
+    this.trackOneShot(osc, [osc, og]);
+    osc.start(now);
+    osc.stop(now + 0.52);
+
+    const layer = (at: number, dur: number, low: number, peak: number) => {
+      if (!this.ctx || !this.compressor) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(low, now + at);
+      lp.frequency.exponentialRampToValueAtTime(Math.max(90, low * 0.3), now + at + dur);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now + at);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.001, peak * level), now + at + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + at + dur);
+      src.connect(lp).connect(g).connect(this.compressor);
+      this.trackOneShot(src, [src, lp, g]);
+      src.start(now + at, Math.random(), dur + 0.02);
+    };
+    layer(0, 0.34, 900, 1.5);
+    for (let i = 0; i < 6; i++) {
+      layer(0.12 + i * 0.09 + Math.random() * 0.05, 0.05, 2400 + Math.random() * 2600, 0.34 * Math.pow(0.82, i));
     }
   }
 
@@ -1327,7 +1454,7 @@ export class CinematicAudioEngine {
       this.triggerRadioSquelch('dispatch');
     }
     if (
-      (story.heliWaterState === 'approaching_full' || tSec >= 156.9) &&
+      tSec >= 156.9 &&
       tSec < 159.5 &&
       !this.wasLiftoffRadioTriggered
     ) {
@@ -1358,10 +1485,10 @@ export class CinematicAudioEngine {
         ? Math.max(0.05, 1.0 - Math.max(0, (story.heliFlightT - 0.55) / 0.45))
         : 1.0;
     const approachSwell =
-      story.heliWaterState === 'staged_full'
+      story.heliWaterState === 'staged'
         ? 0.65
         : story.heliWaterState === 'approaching_full'
-        ? 0.65 + 0.57 * Math.min(1, Math.max(0, (tSec - 157.0) / 5.0))
+        ? 0.8 + 0.42 * Math.min(1, Math.max(0, (tSec - 160.9) / 1.1))
         : 1.0;
     const rotorVol =
       story.heliActive && heliRpm > 0.01
@@ -1376,13 +1503,41 @@ export class CinematicAudioEngine {
       );
     }
 
+    this.tankerGain?.gain.setTargetAtTime(0.34 * (cues?.tankerLevel ?? 0), now, 0.08);
+    this.tankerOscs.forEach((osc, i) =>
+      osc.frequency.setTargetAtTime([79, 80.6, 158.7][i] * (cues?.tankerDoppler ?? 1), now, 0.06)
+    );
+
+    // Falling limbs: sound fires on the exact frame the limb cracks / lands
+    const limbFrom = this.lastLimbT;
+    this.lastLimbT = tSec;
+    if (limbFrom !== null && tSec > limbFrom && tSec - limbFrom < 1.2) {
+      for (const limb of LIMBS) {
+        this.limbVec.set(limb.x, limb.y, limb.z);
+        const atten = this.distAtten(camPos, this.limbVec, 12.0, 90.0);
+        if (limb.tCrack > limbFrom && limb.tCrack <= tSec) this.triggerLimbCrack(atten);
+        if (limb.tHit > limbFrom && limb.tHit <= tSec) this.triggerLimbThud(atten * 0.8);
+        if (limb.tRest > limbFrom && limb.tRest <= tSec) this.triggerLimbThud(atten);
+      }
+    }
+
+    // River & waterfall, by distance from the camera to the water
+    const bank = Math.max(0, distanceToRiverBank(camPos.x, camPos.z));
+    const above = Math.max(0, camPos.y - sampleTerrainHeight(camPos.x, camPos.z) - 2);
+    const riverNear = Math.max(0, 1 - Math.hypot(bank, above * 0.8) / 40);
+    const finale = 1 - Math.min(1, Math.max(0, (tSec - 189) / 5));
+    this.riverGain?.gain.setTargetAtTime(0.085 * riverNear * riverNear * finale, now, 0.35);
+    const fallsDist = Math.hypot(camPos.x - FALLS_X, camPos.z - FALLS_FRONT_Z);
+    const fallsNear = Math.max(0.05, Math.min(1, 1 - (fallsDist - 300) / 900));
+    this.fallsGain?.gain.setTargetAtTime(0.3 * fallsNear * fallsNear * finale, now, 0.35);
+
     // Water Deluge (cuts off cleanly when tank empties) + Ground Hose + Steam
     const tankReleasing =
       story.waterDropT > 0.02 &&
       story.waterDropT < 0.96 &&
       story.bucketFillLevel > 0.01;
     this.delugeGain?.gain.setTargetAtTime(
-      tankReleasing ? 0.34 : 0.0,
+      Math.max(tankReleasing ? 0.34 : 0.0, 0.5 * (cues?.tankerWater ?? 0)),
       now,
       tankReleasing ? 0.09 : 0.045
     );

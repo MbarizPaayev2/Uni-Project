@@ -9,12 +9,13 @@ import {
   DEFAULT_CAMERA_POSITION,
   DEFAULT_CAMERA_TARGET,
 } from '@/r3f/camera/cameraConstants';
+import { FILM_DURATION } from '@/r3f/cinematic/filmClock';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
 import { useSimulationStore } from '@/store/simulationStore';
 
 export type CinematicStatus = 'PLAYING' | 'COMPLETED' | 'SKIPPED';
 
-export const CINEMATIC_TOTAL_DURATION = 200.0;
+export const CINEMATIC_TOTAL_DURATION = FILM_DURATION;
 
 interface CinematicStoreState {
   status: CinematicStatus;
