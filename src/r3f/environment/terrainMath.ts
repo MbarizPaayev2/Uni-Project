@@ -8,10 +8,21 @@
 // ============================================================
 
 import { TERRAIN_SKIRT_SIZE, WORLD_HALF_SIZE } from '@/lib/worldGrid';
+import {
+  applyRiverValley,
+  carveRiverChannel,
+  distanceToRiverBank,
+  gladePlaneY,
+  gladeWeight,
+  riverCenterX,
+} from './riverMath';
 
 export const STATION_POS: [number, number] = [230, -130];
 export const STATION_YAW_RAD = -0.58;
 const STATION_PAD_ELEVATION = 46.0;
+/** Flat out to here (covers the terrace plus one terrain triangle), then a slope. */
+const STATION_SHELF_FLAT = 56;
+const STATION_SHELF_OUTER = 128;
 
 // ─── Deterministic PRNG (Mulberry32) ───────────────────────────
 export function createSeededRng(seed: number): () => number {
@@ -106,6 +117,15 @@ export function ridged2D(x: number, z: number, octaves = 3): number {
  * Central valley sits around +4..+18m; surrounding foothills & ridges rise +45..+95m.
  */
 export function sampleTerrainHeight(x: number, z: number): number {
+  return carveRiverChannel(sampleTerrainBaseHeight(x, z), x, z);
+}
+
+/**
+ * Ground height without the river channel cut into it. The coarse terrain mesh
+ * is built from this: its 15 m triangles cannot hold an 8 m channel, so the
+ * channel is drawn by a separate fine strip (see riverBedGeometry.ts).
+ */
+export function sampleTerrainBaseHeight(x: number, z: number): number {
   // Organic domain warp breaks up axis alignment
   const warpX = fbm2D(x * 0.0016 + 11.3, z * 0.0016 - 4.7, 2) * 115;
   const warpZ = fbm2D(x * 0.0016 - 7.1, z * 0.0016 + 19.2, 2) * 115;
@@ -143,31 +163,27 @@ export function sampleTerrainHeight(x: number, z: number): number {
   const rawHeight =
     (12 + hills + mountains + midRolls) * vistaFlatten + micro + outerRidges;
 
-  // Mountain Emergency Radio Station & 112 Helipad ridge plateau at (118, -18)
-  const stDx = x - STATION_POS[0];
-  const stDz = z - STATION_POS[1];
-  const stDist = Math.hypot(stDx, stDz);
-  const ridgedHeight =
-    stDist < 72
-      ? lerp(
-          rawHeight,
-          STATION_PAD_ELEVATION,
-          1 - smoothstep(22.5, 72.0, stDist)
-        )
-      : rawHeight;
+  // Evenly sloping picnic meadow, then the valley the river has cut
+  const gw = gladeWeight(x, z);
+  const valley = gw < 1 ? applyRiverValley(rawHeight, x, z) : 0;
+  let ground = gw > 0 ? lerp(valley, gladePlaneY(x, z), gw) : valley;
 
-  // Smooth oval depression for Woodland Spring Pond at (15.5, 102.0)
-  const pondDx = (x - 15.5) / 5.4;
-  const pondDz = (z - 102.0) / 4.6;
-  const pondR = Math.hypot(pondDx, pondDz);
-  const pondDip = pondR < 1.35 ? (1 - smoothstep(0.35, 1.35, pondR)) * 0.65 : 0;
-
-  return Math.max(0.5, ridgedHeight - pondDip);
+  // Level shelf for the mountain rescue base. Applied last: the river valley
+  // used to tilt it, which buried half of the helipad in the hillside.
+  const stDist = Math.hypot(x - STATION_POS[0], z - STATION_POS[1]);
+  if (stDist < STATION_SHELF_OUTER) {
+    ground = lerp(
+      ground,
+      STATION_PAD_ELEVATION,
+      1 - smoothstep(STATION_SHELF_FLAT, STATION_SHELF_OUTER, stDist)
+    );
+  }
+  return Math.max(0.5, ground);
 }
 
 /**
  * Evaluates the exact linearly-interpolated height of the coarse ForestTerrain
- * mesh at world (x, z) so overlaid ground meshes (lake, dirt road, scorch mat)
+ * mesh at world (x, z) so overlaid ground meshes (river bed, dirt road, scorch mat)
  * align seamlessly with coarse terrain triangles with zero ridge slicing.
  */
 export function sampleCoarseTerrainHeight(x: number, z: number, segs: number): number {
@@ -180,10 +196,10 @@ export function sampleCoarseTerrainHeight(x: number, z: number, segs: number): n
   const z0 = kz * step - half;
   const z1 = (kz + 1) * step - half;
 
-  const h00 = sampleTerrainHeight(x0, z0);
-  const h10 = sampleTerrainHeight(x1, z0);
-  const h01 = sampleTerrainHeight(x0, z1);
-  const h11 = sampleTerrainHeight(x1, z1);
+  const h00 = sampleTerrainBaseHeight(x0, z0);
+  const h10 = sampleTerrainBaseHeight(x1, z0);
+  const h01 = sampleTerrainBaseHeight(x0, z1);
+  const h11 = sampleTerrainBaseHeight(x1, z1);
 
   const u = Math.max(0, Math.min(1, (x - x0) / step));
   const v = Math.max(0, Math.min(1, (z - z0) / step));
@@ -287,11 +303,16 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
     picnicClearMask = smoothstep(11.5, 18.5, gladeRadius);
   }
 
-  // Woodland Spring Pond clearing at [x: 15.5, z: 102.0] (~5.2m clear core so no trees grow in water)
-  let pondClearMask = 1;
-  if (x > 6 && x < 25 && z > 92 && z < 112) {
-    const pondDist = Math.hypot(x - 15.5, z - 102.0);
-    pondClearMask = smoothstep(5.2, 7.6, pondDist);
+  // River corridor: open banks by the glade, widening into a meadow floodplain
+  // upstream so the mountain and its waterfall stay in sight from the picnic.
+  // The bank facing the film's fire front keeps its trees closer to the water.
+  let riverClearMask = 1;
+  const bankDist = distanceToRiverBank(x, z);
+  if (bankDist < 70) {
+    const onFireSide = x < riverCenterX(z) && z > 38 && z < 86;
+    const clear = onFireSide ? 2.5 : 6 + Math.min(36, Math.max(0, 78 - z) * 0.16);
+    const ragged = onFireSide ? 0 : fbm2D(x * 0.021 + 5.2, z * 0.021 - 3.8, 3) * clear * 0.85;
+    riverClearMask = smoothstep(clear + ragged, clear + ragged + 7, bankDist);
   }
 
   // Keep curved forest access road corridor drivable + K-turn apron clear at [-7.5, 110.5]
@@ -304,11 +325,11 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
     kTurnClearMask = smoothstep(7.2, 11.2, Math.min(kDist, rayDist));
   }
 
-  // Act 1 pond establishing & aerial descent sightline corridor [9.5, 128.0] -> [15.5, 102.0]
-  let pondViewMask = 1;
-  if (x > -2 && x < 26 && z > 94 && z < 136) {
-    const dSq = distToForestRoadSegmentSq(x, z, 9.5, 128.0, 15.5, 102.0);
-    pondViewMask = smoothstep(8.0, 12.5, Math.sqrt(dSq));
+  // Low gliding shot up the river (Act 1) and the picnic's view of the falls
+  let riverViewMask = 1;
+  if (x > -6 && x < 44 && z > 60 && z < 160) {
+    const dSq = distToForestRoadSegmentSq(x, z, 13.0, 150.0, 14.0, 108.0);
+    riverViewMask = smoothstep(6.0, 10.0, Math.sqrt(dSq));
   }
 
   // Act 5/6/7 firefront & firefighter hose attack sightline glade corridor [-2.5, 97.5] -> [14, 82] & [2, 104] -> [14.5, 76]
@@ -329,13 +350,13 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
   // Mountain Emergency Radio Station pad, SW helipad flight-path & SE camera overlook clearing
   let stationClearMask = 1;
   if (
-    x > STATION_POS[0] - 48 &&
-    x < STATION_POS[0] + 52 &&
-    z > STATION_POS[1] - 48 &&
-    z < STATION_POS[1] + 52
+    x > STATION_POS[0] - 78 &&
+    x < STATION_POS[0] + 78 &&
+    z > STATION_POS[1] - 78 &&
+    z < STATION_POS[1] + 78
   ) {
     const stDist = Math.hypot(x - STATION_POS[0], z - STATION_POS[1]);
-    const stPadClear = smoothstep(32.0, 44.0, stDist);
+    const stPadClear = smoothstep(45.0, 56.0, stDist);
     const flightCorridorDist = Math.sqrt(
       distToForestRoadSegmentSq(
         x,
@@ -351,13 +372,23 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
       distToForestRoadSegmentSq(
         x,
         z,
-        STATION_POS[0] + 30.0,
-        STATION_POS[1] + 30.0,
+        STATION_POS[0] + 46.0,
+        STATION_POS[1] + 62.0,
         STATION_POS[0],
         STATION_POS[1]
       )
     );
-    const camClear = smoothstep(14.0, 22.0, camDist);
+    const camSweep = Math.sqrt(
+      distToForestRoadSegmentSq(
+        x,
+        z,
+        STATION_POS[0] + 30.0,
+        STATION_POS[1] + 64.0,
+        STATION_POS[0] + 4.0,
+        STATION_POS[1] + 30.0
+      )
+    );
+    const camClear = smoothstep(14.0, 22.0, Math.min(camDist, camSweep));
     stationClearMask = stPadClear * flightClear * camClear;
   }
 
@@ -371,8 +402,8 @@ export function sampleForestDensityMask(x: number, z: number, precomputedSlopeDe
 
   density *=
     picnicClearMask *
-    pondClearMask *
-    pondViewMask *
+    riverClearMask *
+    riverViewMask *
     fireSightMask *
     roadClearMask *
     kTurnClearMask *

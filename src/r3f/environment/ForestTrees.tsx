@@ -167,7 +167,9 @@ const ForestTreesInner: React.FC = () => {
            uniform float uWindAmp;
            attribute vec3 aTreeBurn;
            varying vec3 vFoliageBurn;
-           varying float vFoliageDist;`
+           varying float vFoliageDist;
+           varying vec3 vFoliageWorld;
+           varying float vFoliageH;`
         )
         .replace(
           '#include <begin_vertex>',
@@ -182,7 +184,13 @@ const ForestTreesInner: React.FC = () => {
              transformed.x += gust * swayH * (0.08 + uWindAmp * 0.22 + aTreeBurn.y * 0.14);
              float wiltScale = 1.0 - aTreeBurn.z * 0.18;
              transformed *= wiltScale;
-           }`
+           }
+           vFoliageH = position.y;
+           vec4 fWorld = vec4(transformed, 1.0);
+           #ifdef USE_INSTANCING
+             fWorld = instanceMatrix * fWorld;
+           #endif
+           vFoliageWorld = (modelMatrix * fWorld).xyz;`
         )
         .replace(
           '#include <project_vertex>',
@@ -196,39 +204,69 @@ const ForestTreesInner: React.FC = () => {
           `#include <common>
            uniform float uTreeTime;
            varying vec3 vFoliageBurn;
-           varying float vFoliageDist;`
+           varying float vFoliageDist;
+           varying vec3 vFoliageWorld;
+           varying float vFoliageH;
+           float fHash(vec3 p) {
+             p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.13));
+             p *= 17.0;
+             return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+           }
+           float fNoise(vec3 x) {
+             vec3 i = floor(x);
+             vec3 f = fract(x);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(mix(fHash(i), fHash(i + vec3(1.0, 0.0, 0.0)), f.x),
+                   mix(fHash(i + vec3(0.0, 1.0, 0.0)), fHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+               mix(mix(fHash(i + vec3(0.0, 0.0, 1.0)), fHash(i + vec3(1.0, 0.0, 1.0)), f.x),
+                   mix(fHash(i + vec3(0.0, 1.0, 1.0)), fHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+           }`
         )
         .replace(
           '#include <alphatest_fragment>',
-          `// Distance-aware alpha mipmap preservation reduces silhouette pixel shimmer on Low DPR=1
+          `           // Distance-aware alpha mipmap preservation reduces silhouette pixel shimmer on Low DPR=1
            float mipBoost = clamp(1.0 + vFoliageDist * 0.0014, 1.0, 1.48);
-           float dynamicCutoff = alphaTest + vFoliageBurn.z * 0.48;
+           float dynamicCutoff = alphaTest + vFoliageBurn.z * 0.2 + fCharred * (0.14 + fFine * 0.3);
            if ( diffuseColor.a * mipBoost < dynamicCutoff ) discard;`
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           float fScorch = clamp(vFoliageBurn.x, 0.0, 1.0);
-           float fEmber = clamp(vFoliageBurn.y, 0.0, 1.0);
-           float fChar = clamp(vFoliageBurn.z, 0.0, 1.0);
-           vec3 dryAmber = vec3(0.38, 0.24, 0.06);
-           vec3 smolderDark = vec3(0.11, 0.06, 0.03);
-           vec3 charLeaf = vec3(0.035, 0.03, 0.028);
-           diffuseColor.rgb = mix(diffuseColor.rgb, dryAmber, smoothstep(0.05, 0.65, fScorch) * 0.78);
-           diffuseColor.rgb = mix(diffuseColor.rgb, smolderDark, smoothstep(0.08, 0.7, fEmber));
-           diffuseColor.rgb = mix(diffuseColor.rgb, charLeaf, smoothstep(0.1, 0.88, fChar));`
+           // Fire eats a crown branch by branch, from below: every spot has its own burn moment
+           float fDry = 0.0;
+           float fCharred = 0.0;
+           float fEdge = 0.0;
+           float fFine = 0.5;
+           if (vFoliageBurn.x + vFoliageBurn.y + vFoliageBurn.z > 0.02) {
+             fFine = fNoise(vFoliageWorld * 5.2);
+             float coarse = fNoise(vFoliageWorld * 0.85) * 0.68 + fNoise(vFoliageWorld * 2.3) * 0.32;
+             float order = clamp(coarse * 0.82 + clamp(vFoliageH * 0.035, 0.0, 0.3) - 0.06, 0.0, 1.0);
+             float heat = max(vFoliageBurn.x * 0.82, vFoliageBurn.y * 0.9);
+             fDry = smoothstep(order * 0.9, order * 0.9 + 0.3, heat);
+             float burned = max(vFoliageBurn.z * 1.15, vFoliageBurn.y * 0.62);
+             fCharred = smoothstep(order * 0.95, order * 0.95 + 0.16, burned);
+             fEdge = smoothstep(order * 0.95 - 0.1, order * 0.95 + 0.02, burned) * (1.0 - smoothstep(0.15, 0.75, fCharred));
+           }
+           vec3 driedNeedles = mix(vec3(0.17, 0.125, 0.05), vec3(0.27, 0.165, 0.065), fFine);
+           vec3 charNeedles = mix(vec3(0.012, 0.011, 0.010), vec3(0.045, 0.038, 0.032), fFine);
+           float leafLuma = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+           diffuseColor.rgb = mix(diffuseColor.rgb, driedNeedles * (0.45 + leafLuma * 4.5), fDry * 0.88);
+           diffuseColor.rgb = mix(diffuseColor.rgb, charNeedles, fCharred);`
         )
         .replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
            if (vFoliageBurn.y > 0.04) {
-             float fPulse = 0.72 + 0.28 * sin(uTreeTime * 8.2 + vFoliageBurn.x * 11.0);
-             float emberMask = smoothstep(0.25, 0.95, sin(vFoliageBurn.x * 19.0 + uTreeTime * 2.0) * 0.5 + 0.5);
-             totalEmissiveRadiance += vec3(0.88, 0.22, 0.02) * vFoliageBurn.y * (0.14 + emberMask * 0.42) * fPulse;
+             // Only the thin line where fire is eating the needles glows
+             float flick = 0.55 + 0.45 * sin(uTreeTime * 7.0 + vFoliageWorld.y * 3.1 + vFoliageWorld.x * 2.3);
+             float spark = smoothstep(0.52, 0.86, fFine);
+             totalEmissiveRadiance += vec3(1.0, 0.27, 0.03) * fEdge * spark * min(1.0, vFoliageBurn.y * 1.8) * (0.5 + flick) * 1.15;
+             totalEmissiveRadiance += vec3(0.5, 0.08, 0.01) * fCharred * smoothstep(0.74, 0.95, fFine) * vFoliageBurn.y * flick * 0.5;
            }`
         );
     };
-    foliageMat.customProgramCacheKey = () => `forest-foliage-${qualityPreset}-v6`;
+    foliageMat.customProgramCacheKey = () => `forest-foliage-${qualityPreset}-v8`;
 
     return { woodMaterial: woodMat, foliageMaterial: foliageMat };
   }, [qualityPreset, textures, sharedTimeUniform, sharedWindUniform]);

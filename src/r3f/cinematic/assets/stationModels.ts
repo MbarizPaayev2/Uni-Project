@@ -1,10 +1,7 @@
 // ============================================================
-// Mountain Forest Monitoring Radio Station & Civil Defense 112
-// Emergency Aviation Base (/models/mountain_station.glb)
-//   - Reinforced concrete terrace + stone retaining plinth (-1.8 m)
-//   - Forest monitoring operations cabin + SW console glow + solar/weather gear
-//   - 24 m ICAO red/white steel lattice tower + microwave dishes + TowerBeaconRed
-//   - Octagonal 13.5 m Civil Defense 112 helipad + HelipadBeacons + 4,000 L tank
+// Mountain rescue base: the terrace, helipad, hangar and watch tower of
+// mountainBase.ts plus the operations cabin and radio mast of
+// /models/mountain_station.glb standing on it.
 // ============================================================
 
 import {
@@ -15,18 +12,19 @@ import {
 } from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { cloneIsolatedGLTF, loadCinematicGLTF } from './assetLoader';
+import { buildMountainBase } from './mountainBase';
+import { buildDetailedFireTruck } from './vehicleModels';
 
-/**
- * Local offset from the MountainStationComplex origin (0, 0, 0) to the exact
- * center top surface of the octagonal concrete helipad deck (+y = 0.22 m).
- */
-export const STATION_HELIPAD_LOCAL_OFFSET: [number, number, number] = [9.5, 0.22, 2.0];
+/** Parts of the GLB replaced by the larger terrace and helipad. */
+const REPLACED_PARTS =
+  /^(Helipad|ConcreteComplexApron|ApronCurbs|ApronExpansionJoints|PerimeterGuardrails|RetainingStonePlinth|SafetyYellowBollards)/;
+const CABIN_OFFSET: [number, number, number] = [-13, -0.12, -8];
 
 export interface MountainStationAssembly {
   root: Group;
   towerBeaconMat: MeshStandardMaterial;
+  watchBeaconMat: MeshStandardMaterial;
   padBeaconMat: MeshStandardMaterial;
-  beaconLights: Object3D[];
 }
 
 function findMaterialByName(root: Object3D, namePrefix: string): MeshStandardMaterial | null {
@@ -50,7 +48,16 @@ export function buildMountainStation(stationGltf: GLTF): MountainStationAssembly
   const root = new Group();
   root.name = 'mountain-station-complex';
 
+  const base = buildMountainBase();
+  root.add(base.group);
+
   const model = cloneIsolatedGLTF(stationGltf, true);
+  model.position.set(...CABIN_OFFSET);
+  const replaced: Object3D[] = [];
+  model.traverse((obj) => {
+    if (REPLACED_PARTS.test(obj.name)) replaced.push(obj);
+  });
+  replaced.forEach((obj) => obj.removeFromParent());
   root.add(model);
 
   const towerBeaconMat =
@@ -63,33 +70,25 @@ export function buildMountainStation(stationGltf: GLTF): MountainStationAssembly
       roughness: 0.2,
     });
 
-  const padBeaconMat =
-    findMaterialByName(model, 'StationPadBeacon') ??
-    new MeshStandardMaterial({
-      name: 'StationPadBeacon',
-      color: '#fbbf24',
-      emissive: '#f59e0b',
-      emissiveIntensity: 2.8,
-      roughness: 0.22,
-    });
-
-  const beaconLights: Object3D[] = [];
-  model.traverse((obj) => {
-    if (obj.name === 'TowerBeaconRed' || obj.name.startsWith('HelipadBeacons')) {
-      beaconLights.push(obj);
-    }
-  });
-
   return {
     root,
     towerBeaconMat,
-    padBeaconMat,
-    beaconLights,
+    watchBeaconMat: base.towerBeaconMat,
+    padBeaconMat: base.padBeaconMat,
   };
 }
 
 export async function loadMountainStation(): Promise<MountainStationAssembly | null> {
   const stationGltf = await loadCinematicGLTF('/models/mountain_station.glb');
   if (!stationGltf) return null;
-  return buildMountainStation(stationGltf);
+  const station = buildMountainStation(stationGltf);
+  // A third engine stays on the base
+  const truckGltf = await loadCinematicGLTF('/models/fire_engine.glb');
+  if (truckGltf) {
+    const { root } = buildDetailedFireTruck(truckGltf);
+    root.position.set(-6.7, 0, -5.2);
+    root.rotation.y = 0.04;
+    station.root.add(root);
+  }
+  return station;
 }

@@ -9,8 +9,6 @@ import {
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
-  CatmullRomCurve3,
-  Color,
   ConeGeometry,
   CylinderGeometry,
   DodecahedronGeometry,
@@ -22,14 +20,17 @@ import {
   MeshStandardMaterial,
   Object3D,
   PlaneGeometry,
+  TorusGeometry,
   RepeatWrapping,
   Shape,
   Texture,
   Vector3,
 } from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { sampleCoarseTerrainHeight, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 import { cloneIsolatedGLTF, loadCinematicGLTF } from './assetLoader';
+import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+
+import { PACK_ITEMS, type PackItemId } from '../familyChoreography';
 
 function createCheckeredBlanketTexture(): CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -74,71 +75,6 @@ function normalizePropToWidth(obj: Object3D, targetWidthMeters: number): void {
   const b2 = new Box3().setFromObject(obj);
   const c = b2.getCenter(new Vector3());
   obj.position.set(-c.x, -b2.min.y, -c.z);
-}
-
-export function buildDirtRoadGeometry(terrainSegs = 180): BufferGeometry {
-  const spinePts = [
-    new Vector3(-34, 0, 178),
-    new Vector3(-24, 0, 146),
-    new Vector3(-16, 0, 122),
-    new Vector3(-13.5, 0, 106),
-    new Vector3(-14.5, 0, 92),
-  ];
-  const curve = new CatmullRomCurve3(spinePts);
-  const segments = 92;
-  const halfW = 2.65;
-
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-
-  const rutCol = new Color('#6b563d');
-  const crownCol = new Color('#9c8666');
-  const edgeCol = new Color('#555b3b');
-  const tmp = new Color();
-
-  const colsPerRow = 5;
-  for (let i = 0; i <= segments; i++) {
-    const t = i / segments;
-    const p = curve.getPoint(t);
-    const tangent = curve.getTangent(t).normalize();
-    const normalX = -tangent.z;
-    const normalZ = tangent.x;
-
-    for (let j = 0; j < colsPerRow; j++) {
-      const u = (j / (colsPerRow - 1)) * 2 - 1;
-      const wx = p.x + normalX * halfW * u;
-      const wz = p.z + normalZ * halfW * u;
-      const isRut = Math.abs(Math.abs(u) - 0.5) < 0.15;
-      const crownHeight =
-        Math.abs(u) > 0.85 ? -0.05 : isRut ? 0.05 : 0.08 - Math.abs(u) * 0.02;
-      const wy = sampleCoarseTerrainHeight(wx, wz, terrainSegs) + crownHeight;
-      positions.push(wx, wy, wz);
-
-      if (Math.abs(u) > 0.85) tmp.copy(edgeCol);
-      else if (isRut) tmp.copy(rutCol);
-      else tmp.copy(crownCol);
-
-      colors.push(tmp.r, tmp.g, tmp.b);
-    }
-  }
-
-  for (let i = 0; i < segments; i++) {
-    for (let j = 0; j < colsPerRow - 1; j++) {
-      const a = i * colsPerRow + j;
-      const b = a + 1;
-      const c = a + colsPerRow;
-      const d = c + 1;
-      indices.push(a, b, c, b, d, c);
-    }
-  }
-
-  const geom = new BufferGeometry();
-  geom.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
-  geom.setAttribute('color', new BufferAttribute(new Float32Array(colors), 3));
-  geom.setIndex(indices);
-  geom.computeVertexNormals();
-  return geom;
 }
 
 interface TrackedCampDisposables {
@@ -223,12 +159,11 @@ export function disposeCampSiteAssembly(camp: CampSiteAssembly): void {
   camp.dryGrassMat.dispose();
 }
 
-export interface CollectiblePropItem {
+export interface PicnicItem {
   group: Group;
   restPos: Vector3;
-  collectStartT: number;
-  collectEndT: number;
-  targetCarrier: 'basket' | 'cooler';
+  /** Set when a family member packs this item by hand on camera. */
+  packId: PackItemId | null;
 }
 
 export interface CampSiteAssembly {
@@ -245,7 +180,13 @@ export interface CampSiteAssembly {
   meatGroup: Group;
   bbqLidPivot: Object3D | null;
   bbqCoalMat: MeshStandardMaterial;
-  collectibles: CollectiblePropItem[];
+  items: PicnicItem[];
+  chairs: Group[];
+  tentPoles: Group;
+  tentFabric: Group;
+  tentBagGroup: Group;
+  blanketRollGroup: Group;
+  trashGroup: Group;
   dryGrassGroup: Group;
   dryGrassMat: MeshStandardMaterial;
   tablePos: [number, number, number];
@@ -361,6 +302,7 @@ export async function buildCampSiteAssembly(
     { dx: 0.28, dz: -1.15, lookRot: 0.18 },
   ];
   const chairSeatPositions: Array<[number, number, number]> = [];
+  const chairs: Group[] = [];
   for (const ch of chairOffsets) {
     const cx = tableX + ch.dx;
     const cz = tableZ + ch.dz;
@@ -379,6 +321,7 @@ export async function buildCampSiteAssembly(
       cg.add(seat);
     }
     root.add(cg);
+    chairs.push(cg);
     chairSeatPositions.push([cx, cy, cz]);
   }
 
@@ -387,7 +330,7 @@ export async function buildCampSiteAssembly(
   const matZ = picnicCenterZ + 0.95;
   const matY = sampleTerrainHeight(matX, matZ);
   const blanketTex = trackTex(createCheckeredBlanketTexture());
-  const blanketGeo = trackGeo(new PlaneGeometry(2.35, 1.85, 10, 8));
+  const blanketGeo = trackGeo(new PlaneGeometry(2.35, 1.85, 18, 24));
   blanketGeo.rotateX(-Math.PI / 2);
   const bPos = blanketGeo.getAttribute('position') as BufferAttribute;
   for (let i = 0; i < bPos.count; i++) {
@@ -407,9 +350,13 @@ export async function buildCampSiteAssembly(
   const blanketMesh = new Mesh(blanketGeo, blanketMat);
   blanketMesh.position.set(matX, matY, matZ);
   blanketMesh.receiveShadow = true;
+  blanketMesh.castShadow = true;
+  blanketMesh.frustumCulled = false;
   root.add(blanketMesh);
 
   const tentGroup = new Group();
+  const tentPoles = new Group();
+  const tentFabric = new Group();
   const tentX = picnicCenterX - 3.6;
   const tentZ = picnicCenterZ + 2.4;
   tentGroup.position.set(tentX, sampleTerrainHeight(tentX, tentZ), tentZ);
@@ -417,9 +364,46 @@ export async function buildCampSiteAssembly(
   if (tentGltf) {
     const tMesh = cloneIsolatedGLTF(tentGltf, true);
     normalizePropToWidth(tMesh, 2.55);
+    // Poles and fabric move separately while the tent is being pitched
+    const tentRoot = tMesh.getObjectByName('TentRoot') ?? tMesh;
+    for (const child of [...tentRoot.children]) {
+      if (child.name.startsWith('Torus')) tentPoles.add(child);
+      else if (child.name !== 'TentFloor') tentFabric.add(child);
+    }
+    tentRoot.add(tentPoles, tentFabric);
     tentGroup.add(tMesh);
   }
   root.add(tentGroup);
+
+  // Packed tent bag & rolled picnic cloth, as they travel in the trunk
+  const buildRoll = (radius: number, length: number, mat: MeshStandardMaterial, strap: MeshStandardMaterial): Group => {
+    const g = new Group();
+    const body = new Mesh(trackGeo(new CylinderGeometry(radius, radius, length, 18, 1)), mat);
+    body.rotation.z = Math.PI / 2;
+    body.position.y = radius;
+    body.castShadow = true;
+    g.add(body);
+    const bandGeo = trackGeo(new CylinderGeometry(radius * 1.04, radius * 1.04, 0.035, 18, 1, true));
+    for (const side of [-1, 1]) {
+      const band = new Mesh(bandGeo, strap);
+      band.rotation.z = Math.PI / 2;
+      band.position.set(side * length * 0.26, radius, 0);
+      g.add(band);
+    }
+    const handle = new Mesh(trackGeo(new TorusGeometry(length * 0.2, 0.011, 6, 18, Math.PI)), strap);
+    handle.scale.y = 0.42;
+    handle.position.y = radius * 1.95;
+    g.add(handle);
+    return g;
+  };
+  const strapMat = trackMat(new MeshStandardMaterial({ color: '#23211d', roughness: 0.85 }));
+  const tentBagGroup = buildRoll(
+    0.1, 0.62, trackMat(new MeshStandardMaterial({ color: '#4c5636', roughness: 0.92 })), strapMat
+  );
+  const blanketRollGroup = buildRoll(
+    0.105, 0.54, trackMat(new MeshStandardMaterial({ map: blanketTex, roughness: 0.92 })), strapMat
+  );
+  root.add(tentBagGroup, blanketRollGroup);
 
   // ── 3. Kettle Barbecue Grill (Blender GLB) + Glowing Coal Bed + Skewers ──
   const grillX = campfireX - 1.38;
@@ -581,91 +565,88 @@ export async function buildCampSiteAssembly(
   root.add(backpackGroup, backpackSmallGroup);
 
   // ── 6. Collectible Plates, Bottles, Trash Bag, Lantern, First Aid, Thermos ─
-  // Collected cleanly during Act 3 (t = 61.5 .. 71.0s) so ZERO litter remains when SUV leaves!
-  const collectibles: CollectiblePropItem[] = [];
+  // Laid out for the picnic shot, packed by hand in Act 3 so no litter remains
+  const items: PicnicItem[] = [];
   const registerItem = (
     obj: Object3D,
     wx: number,
     wy: number,
     wz: number,
-    collectStartT: number,
-    collectEndT: number,
-    targetCarrier: 'basket' | 'cooler'
+    packId: PackItemId | null = null
   ) => {
     const g = new Group();
     g.add(obj);
     g.position.set(wx, wy, wz);
     root.add(g);
-    collectibles.push({
-      group: g,
-      restPos: new Vector3(wx, wy, wz),
-      collectStartT,
-      collectEndT,
-      targetCarrier,
-    });
+    items.push({ group: g, restPos: new Vector3(wx, wy, wz), packId });
+  };
+  const registerOnCloth = (obj: Object3D, id: PackItemId) => {
+    const { x, z } = PACK_ITEMS[id];
+    registerItem(obj, x, sampleTerrainHeight(x, z) + 0.06, z, id);
   };
 
   if (plateGltf) {
-    for (const [idx, ox, oz] of [
-      [0, -0.32, 0.18],
-      [1, 0.28, -0.22],
-      [2, 0.25, 0.26],
-    ] as Array<[number, number, number]>) {
+    for (const [ox, oz] of [
+      [-0.32, 0.18],
+      [0.28, -0.22],
+    ]) {
       const p = cloneIsolatedGLTF(plateGltf, true);
       normalizePropToWidth(p, 0.24);
-      registerItem(p, tableX + ox, tableTopY + 0.005, tableZ + oz, 61.2 + idx * 0.9, 63.2 + idx * 0.9, 'basket');
+      registerItem(p, tableX + ox, tableTopY + 0.005, tableZ + oz);
     }
-    const pMat = cloneIsolatedGLTF(plateGltf, true);
-    normalizePropToWidth(pMat, 0.22);
-    registerItem(pMat, matX + 0.18, sampleTerrainHeight(matX + 0.18, matZ + 0.08) + 0.05, matZ + 0.08, 63.8, 65.5, 'basket');
+    for (const id of ['plateA', 'plateB', 'plateC'] as const) {
+      const p = cloneIsolatedGLTF(plateGltf, true);
+      normalizePropToWidth(p, 0.22);
+      registerOnCloth(p, id);
+    }
   }
 
   if (bottleGltf) {
     const b1 = cloneIsolatedGLTF(bottleGltf, true);
     normalizePropToHeight(b1, 0.25);
-    registerItem(b1, tableX - 0.05, tableTopY + 0.005, tableZ - 0.12, 62.6, 64.4, 'cooler');
+    registerItem(b1, tableX - 0.02, tableTopY + 0.005, tableZ - 0.3);
 
     const b2 = cloneIsolatedGLTF(bottleGltf, true);
     normalizePropToHeight(b2, 0.24);
-    registerItem(b2, matX - 0.15, sampleTerrainHeight(matX - 0.15, matZ + 0.25) + 0.05, matZ + 0.25, 64.5, 66.2, 'basket');
+    registerOnCloth(b2, 'bottle');
   }
 
   if (thermosGltf) {
     const th = cloneIsolatedGLTF(thermosGltf, true);
-    normalizePropToHeight(th, 0.3);
-    registerItem(th, tableX - 0.42, tableTopY + 0.005, tableZ + 0.12, 65.0, 66.8, 'cooler');
+    normalizePropToHeight(th, 0.28);
+    registerOnCloth(th, 'thermos');
   }
 
   if (lanternGltf) {
     const ln = cloneIsolatedGLTF(lanternGltf, true);
     normalizePropToHeight(ln, 0.34);
-    registerItem(ln, tableX + 0.44, tableTopY + 0.005, tableZ - 0.06, 66.0, 67.8, 'basket');
+    registerItem(ln, tableX + 0.44, tableTopY + 0.005, tableZ + 0.04);
   }
 
   if (firstAidGltf) {
     const fa = cloneIsolatedGLTF(firstAidGltf, true);
-    normalizePropToWidth(fa, 0.32);
-    registerItem(fa, tableX - 0.12, tableTopY + 0.005, tableZ + 0.3, 66.5, 68.3, 'cooler');
+    normalizePropToWidth(fa, 0.3);
+    registerItem(fa, tableX - 0.06, tableTopY + 0.005, tableZ + 0.3);
   }
 
+  const trashGroup = new Group();
   if (trashBagGltf) {
     const tb = cloneIsolatedGLTF(trashBagGltf, true);
-    normalizePropToHeight(tb, 0.46);
-    const tx = matX + 1.05;
-    const tz = matZ - 0.42;
-    registerItem(tb, tx, sampleTerrainHeight(tx, tz), tz, 67.4, 69.8, 'cooler');
+    normalizePropToHeight(tb, 0.42);
+    trashGroup.add(tb);
   }
+  root.add(trashGroup);
 
   if (panGltf) {
     const pan = cloneIsolatedGLTF(panGltf, true);
-    normalizePropToWidth(pan, 0.36);
-    registerItem(pan, tableX + 0.05, tableTopY + 0.005, tableZ + 0.05, 65.4, 67.2, 'cooler');
+    normalizePropToWidth(pan, 0.34);
+    registerItem(pan, tableX + 0.16, tableTopY + 0.005, tableZ + 0.2);
   }
 
   if (potGltf) {
     const pot = cloneIsolatedGLTF(potGltf, true);
-    normalizePropToWidth(pot, 0.28);
-    registerItem(pot, tableX - 0.35, tableTopY + 0.005, tableZ - 0.24, 66.8, 68.8, 'cooler');
+    normalizePropToWidth(pot, 0.26);
+    registerItem(pot, tableX - 0.36, tableTopY + 0.005, tableZ - 0.16);
   }
 
   // ── 7. Dry Golden Meadow Grass, Tinder Twigs & Wildflowers [EMBER_LANDING_POS] ─
@@ -722,7 +703,7 @@ export async function buildCampSiteAssembly(
   }
   root.add(dryGrassGroup);
 
-  // Multi-blossom wildflower tufts around the sunlit glade & pond edge (no single lollipop spheres)
+  // Multi-blossom wildflower tufts around the sunlit glade & river bank (no single lollipop spheres)
   const flowerStemMat = trackMat(new MeshStandardMaterial({ color: '#3b6b33', roughness: 0.88 }));
   const petalColors = ['#c084fc', '#fde047', '#f9a8d4', '#e0f2fe'].map((c) =>
     trackMat(new MeshStandardMaterial({ color: c, roughness: 0.72 }))
@@ -774,7 +755,13 @@ export async function buildCampSiteAssembly(
     meatGroup,
     bbqLidPivot,
     bbqCoalMat,
-    collectibles,
+    items,
+    chairs,
+    tentPoles,
+    tentFabric,
+    tentBagGroup,
+    blanketRollGroup,
+    trashGroup,
     dryGrassGroup,
     dryGrassMat,
     tablePos: [tableX, tableGroundY, tableZ],

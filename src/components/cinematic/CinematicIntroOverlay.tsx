@@ -7,6 +7,7 @@ import {
   useCinematicStore,
 } from '@/store/cinematicStore';
 import { useForestInitStore } from '@/store/forestInitStore';
+import { filmToStory } from '@/r3f/cinematic/filmClock';
 import { evaluateCinematicStory } from '@/r3f/cinematic/timeline';
 import { getActiveNarrationCue } from '@/r3f/cinematic/narrationScript';
 
@@ -73,7 +74,7 @@ export const CinematicIntroOverlay: React.FC = () => {
 
   if (status !== 'PLAYING') return null;
 
-  const story = evaluateCinematicStory(elapsedSec);
+  const story = evaluateCinematicStory(filmToStory(elapsedSec));
   const activeCue = getActiveNarrationCue(elapsedSec);
   const showNarrationCaption = Boolean(activeCue) && story.fadeToBlackT < 0.72;
   const chapter = SCENE_CHAPTERS[story.sceneNumber];

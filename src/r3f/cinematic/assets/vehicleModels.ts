@@ -11,6 +11,7 @@
 import {
   BufferGeometry,
   CanvasTexture,
+  CylinderGeometry,
   DoubleSide,
   Group,
   Material,
@@ -26,6 +27,7 @@ import {
 } from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { cloneIsolatedGLTF, loadCinematicGLTF } from './assetLoader';
+import { createEmblemMaterial } from './fhnEmblem';
 
 export interface CarAssembly {
   root: Group;
@@ -64,10 +66,11 @@ export interface HelicopterAssembly {
   mainRotorPivot: Group;
   tailRotorPivot: Group;
   bucketRigGroup: Group;
+  /** Unit-length line from the shackle up to the belly hook. */
+  bucketLine: Mesh;
   waterSurfaceObj: Object3D | null;
   dumpValveObj: Object3D | null;
   waterFullY: number;
-  bellyDropOriginLocal: [number, number, number];
 }
 
 export interface LoadedVehicleFleet {
@@ -219,19 +222,21 @@ function upgradeAutomotiveMaterials(
   root: Object3D,
   paintColorHex: string | null,
   paintHints: string[],
-  tracker?: TrackedDisposables
+  tracker?: TrackedDisposables,
+  glass: { color: string; opacity: number } = { color: '#0e202c', opacity: 0.82 }
 ): void {
   let glassMat: MeshPhysicalMaterial | null = null;
   const getGlassMat = (): MeshPhysicalMaterial => {
     if (!glassMat) {
       glassMat = new MeshPhysicalMaterial({
-        color: '#0e202c',
+        color: glass.color,
         roughness: 0.06,
         metalness: 0.22,
         clearcoat: 1.0,
         clearcoatRoughness: 0.06,
         transparent: true,
-        opacity: 0.82,
+        opacity: glass.opacity,
+        depthWrite: false,
       });
       tracker?.materials.add(glassMat);
     }
@@ -283,7 +288,14 @@ export function buildDetailedSUV(suvGltf: GLTF): CarAssembly {
   root.add(chassisTiltGroup);
 
   const model = cloneIsolatedGLTF(suvGltf, true);
-  upgradeAutomotiveMaterials(model, null, ['pearlsilver', 'paint'], tracker);
+  // Clear glass: the family must be seen sitting inside
+  upgradeAutomotiveMaterials(model, null, ['pearlsilver', 'paint'], tracker, {
+    color: '#5f7d86',
+    opacity: 0.2,
+  });
+  // The model has its wheel on the wrong side for Azerbaijan: move it to the left seat
+  const wheel = model.getObjectByName('InteriorSteeringWheel');
+  if (wheel) wheel.position.x += 0.82;
   chassisTiltGroup.add(model);
 
   const wheelRollGroups: Object3D[] = [];
@@ -348,6 +360,24 @@ export function buildDetailedFireTruck(truckGltf: GLTF): FireTruckAssembly {
   for (const wName of ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR']) {
     const w = model.getObjectByName(wName);
     if (w) wheels.push(w);
+  }
+
+  // FHN emblem: large on both flanks, smaller on the crew doors (it swings with them)
+  const emblemMat = createEmblemMaterial();
+  tracker.materials.add(emblemMat);
+  const badge = (parent: Object3D, size: number, x: number, y: number, z: number, side: number) => {
+    const geo = new PlaneGeometry(size, size);
+    tracker.geometries.add(geo);
+    const mesh = new Mesh(geo, emblemMat);
+    mesh.name = 'FhnEmblem';
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = (side * Math.PI) / 2;
+    parent.add(mesh);
+  };
+  for (const side of [-1, 1]) {
+    badge(model, 1.1, side * 1.25, 1.88, -1.45, side);
+    const door = model.getObjectByName(side < 0 ? 'Door_RL' : 'Door_RR');
+    if (door) badge(door, 0.56, side * 0.02, -0.07, -0.56, side);
   }
 
   let beaconRedMat = findMaterialByName(model, 'BeaconRed');
@@ -554,9 +584,13 @@ export function buildDetailedHelicopter(
     root.add(hull, mainRotorPivot, tailRotorPivot);
   }
 
-  // Cable-Rigged Blender Bambi Water Bucket suspended from belly cargo hook (y = -0.90)
+  // Bambi bucket on a long line; its origin is the shackle, posed every frame
   const bucketRigGroup = new Group();
-  bucketRigGroup.position.set(0, -0.9, 0);
+  const lineGeo = new CylinderGeometry(0.045, 0.045, 1, 6);
+  lineGeo.translate(0, 0.5, 0);
+  tracker.geometries.add(lineGeo);
+  const bucketLine = new Mesh(lineGeo, getDarkMetalMat());
+  bucketRigGroup.add(bucketLine);
   let waterSurfaceObj: Object3D | null = null;
   let dumpValveObj: Object3D | null = null;
   let waterFullY = 0;
@@ -576,10 +610,10 @@ export function buildDetailedHelicopter(
     mainRotorPivot,
     tailRotorPivot,
     bucketRigGroup,
+    bucketLine,
     waterSurfaceObj,
     dumpValveObj,
     waterFullY,
-    bellyDropOriginLocal: [0, -3.5, 0],
   };
 }
 

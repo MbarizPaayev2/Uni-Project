@@ -14,6 +14,7 @@ import {
 } from 'three';
 import { sampleDeterministicWind } from '@/simulation/wind';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
+import { cinematicSky } from '@/r3f/cinematic/cinematicSky';
 import { useSimulationStore } from '@/store/simulationStore';
 import type { FireClusterSummary, QualityPreset } from '@/types';
 import { getSmokeSpriteTexture } from './fireTextures';
@@ -58,6 +59,7 @@ const SMOKE_FRAGMENT_SHADER = /* glsl */ `
   uniform float uTime;
   uniform vec3 uFogColor;
   uniform float uFogDensity;
+  uniform float uFarDim; // seen from afar the film's big smoke columns take over
 
   varying vec2 vUv;
   varying float vAlpha;
@@ -103,7 +105,7 @@ const SMOKE_FRAGMENT_SHADER = /* glsl */ `
 
     // Softly attenuate billboards very close to camera lens to eliminate muddy curtain walls
     float nearFade = smoothstep(7.0, 26.0, vCamDist);
-    float finalAlpha = tex.a * edgeBreak * vAlpha * nearFade * 0.88;
+    float finalAlpha = tex.a * edgeBreak * vAlpha * nearFade * 0.88 * (1.0 - uFarDim * smoothstep(60.0, 150.0, vCamDist));
     if (finalAlpha < 0.012) discard;
 
     // Color progression: sunlit mist-gray top, dark charcoal core, faint warm fire underlighting near ground
@@ -193,6 +195,7 @@ export const SmokeSystem: React.FC = () => {
         uTime: { value: 0 },
         uFogColor: { value: new Color('#5c6d5c') },
         uFogDensity: { value: 0.00066 },
+        uFarDim: { value: 0 },
       },
     });
   }, [texture]);
@@ -389,6 +392,7 @@ export const SmokeSystem: React.FC = () => {
       activeCount += 1;
     }
 
+    material.uniforms.uFarDim.value = 0.85 * cinematicSky.fireGlow;
     mesh.count = activeCount;
     mesh.visible = activeCount > 0;
     if (activeCount > 0) {

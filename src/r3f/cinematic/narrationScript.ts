@@ -1,8 +1,10 @@
 // ============================================================
 // Documentary Caption Script & Cue Timeline
-// Civil Defense: THE LAST EMBER (200.0s / 8 Acts)
+// Civil Defense: THE LAST EMBER (8 Acts, film seconds)
 // Synchronized with visual action across Acts 1–7.
 // ============================================================
+
+import { PLANE_LENGTH } from './filmClock';
 
 export type NarrationSpeaker = 'narrator' | 'dispatcher';
 
@@ -86,21 +88,30 @@ export const NARRATION_CUES: readonly NarrationCue[] = [
     durationSec: 3.8,
     speaker: 'dispatcher',
     textAz:
-      'Hava briqadası · 112: Helikopter hərəkətə keçdi, yanğın zonasına yaxınlaşır.',
+      'Hava briqadası · 112: Şəlalənin başından su götürürük, yanğın zonasına uçuruq.',
   },
   {
     id: 'act6_response',
-    startSec: 162.0,
-    endSec: 170.76,
-    durationSec: 8.76,
+    startSec: 161.2,
+    endSec: 168.2,
+    durationSec: 7.0,
     speaker: 'narrator',
     textAz:
       'Yanğınsöndürənlər və xilasetmə helikopteri əraziyə çatır. Havadan su atışı və yerdən müdaxilə ilə alovun qarşısı kəsilir.',
   },
   {
+    id: 'act6_tanker',
+    startSec: 168.4,
+    endSec: 171.6,
+    durationSec: 3.2,
+    speaker: 'narrator',
+    textAz:
+      'Köməyə su daşıyan sarı təyyarə də gəlir.',
+  },
+  {
     id: 'act7_aftermath',
-    startSec: 177.5,
-    endSec: 185.47,
+    startSec: 177.5 + PLANE_LENGTH,
+    endSec: 185.47 + PLANE_LENGTH,
     durationSec: 7.97,
     speaker: 'narrator',
     textAz:

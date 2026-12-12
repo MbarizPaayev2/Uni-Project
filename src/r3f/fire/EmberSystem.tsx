@@ -199,7 +199,7 @@ export const EmberSystem: React.FC = () => {
         p.vz = wind.vec.z * (1.2 + wind.speedKmH * 0.32) + (nextRand() - 0.5) * 3.5;
         p.age = 0;
         p.maxAge = 2.6 + nextRand() * 3.0;
-        p.size = 0.2 + nextRand() * 0.38;
+        p.size = 0.06 + nextRand() * 0.13;
         p.heatSeed = nextRand() * Math.PI * 2;
       }
     }
