@@ -19,6 +19,7 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GRID_SIZE, gridToWorldCenter } from '@/lib/worldGrid';
 import { createSeededRng, distanceToAccessRoadMeters, sampleTerrainHeight } from '@/r3f/environment/terrainMath';
+import { cinematicSky } from '@/r3f/cinematic/cinematicSky';
 import { sampleDeterministicWind } from '@/simulation/wind';
 import { fireRuntimeState, RUNTIME_TOTAL_CELLS } from '@/store/fireRuntimeState';
 import { useForestInitStore } from '@/store/forestInitStore';
@@ -358,6 +359,7 @@ export const FireRenderer: React.FC = () => {
     }
 
     const activeTotal = rankedLenRef.current;
+    const alive = 1 - cinematicSky.doused;
     const budget = FLAME_BUDGET[qualityPreset];
     const gAttr = groundGeo.getAttribute('aFlameData') as InstancedBufferAttribute;
     const tAttr = treeGeo.getAttribute('aFlameData') as InstancedBufferAttribute;
@@ -373,7 +375,7 @@ export const FireRenderer: React.FC = () => {
     let gCount = 0;
     for (let i = 0; i < activeTotal && gCount < budget.ground; i += groundStride) {
       const idx = rankedBuffer[i];
-      const intensity = fireRuntimeState.cellIntensity[idx];
+      const intensity = fireRuntimeState.cellIntensity[idx] * alive;
       if (intensity < 0.08) continue;
 
       const row = Math.floor(idx / GRID_SIZE);
@@ -415,7 +417,7 @@ export const FireRenderer: React.FC = () => {
     let tCount = 0;
     for (let i = 0; i < activeTotal && tCount < budget.tree; i += treeStride) {
       const idx = rankedBuffer[i];
-      const intensity = fireRuntimeState.cellIntensity[idx];
+      const intensity = fireRuntimeState.cellIntensity[idx] * alive;
       if (intensity < 0.12) continue;
 
       const cellTrees = forestLayout ? forestLayout.cellToTreeIndices.get(idx) : undefined;

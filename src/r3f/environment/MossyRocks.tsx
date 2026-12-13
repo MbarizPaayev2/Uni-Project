@@ -24,6 +24,7 @@ import {
 } from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { FILM_DURATION, filmToStory } from '@/r3f/cinematic/filmClock';
+import { PARKED, evaluateServiceCamera, serviceShotActive } from '@/r3f/cinematic/serviceRoute';
 import { evaluateCinematicCamera } from '@/r3f/cinematic/timeline';
 import { worldToGrid } from '@/lib/worldGrid';
 import { fireRuntimeState } from '@/store/fireRuntimeState';
@@ -210,7 +211,7 @@ function layoutOutcrops(): Layout {
   const rng = createSeededRng(60113);
   const views: Array<{ p: [number, number, number]; t: [number, number, number]; low: boolean }> = [];
   for (let f = 0; f < FILM_DURATION; f += 0.2) {
-    const c = evaluateCinematicCamera(filmToStory(f));
+    const c = serviceShotActive(f) ? evaluateServiceCamera(f) : evaluateCinematicCamera(filmToStory(f));
     const above = c.pos[1] - sampleTerrainHeight(c.pos[0], c.pos[2]);
     if (above < 45) views.push({ p: c.pos, t: c.target, low: above < 22 });
   }
@@ -222,6 +223,9 @@ function layoutOutcrops(): Layout {
     if (distanceToAccessRoadMeters(x, z) < 3.4 + r) return false;
     if (distanceToRiverBank(x, z) < 2.4 + r) return false;
     if (sampleTerrainSlopeDegrees(x, z) > 30) return false;
+    for (const [px, pz] of Object.values(PARKED)) {
+      if (Math.hypot(x - px, z - pz) < 3.4 + r) return false;
+    }
     for (const path of PATHS) {
       for (let i = 0; i < path.length - 1; i++) {
         if (segmentDistance(x, z, ...path[i], ...path[i + 1])[0] < 1.7 + r) return false;

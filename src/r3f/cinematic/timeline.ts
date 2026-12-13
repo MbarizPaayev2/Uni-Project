@@ -21,7 +21,7 @@ import {
   STATION_YAW_RAD,
   sampleTerrainHeight,
 } from '@/r3f/environment/terrainMath';
-import { FALLS_HEAD_POOL } from '@/r3f/environment/riverMath';
+import { FALLS_HEAD_POOL, riverCenterX, riverWaterY } from '@/r3f/environment/riverMath';
 
 export type HeliWaterState =
   | 'staged'
@@ -47,6 +47,10 @@ export interface CameraKeyframe {
   target: [number, number, number];
   /** Starts a new shot: the camera jumps here instead of gliding. */
   cut?: boolean;
+  /** Vertical angle of view, degrees (default 48). */
+  fov?: number;
+  /** The camera stands still for a moment here. */
+  rest?: boolean;
 }
 
 export interface CinematicStoryState {
@@ -123,6 +127,9 @@ export const CAMPFIRE_POS: [number, number, number] = [
   95.6,
 ];
 
+/** The old stump by the river, clear of the fireplace and of everybody's way. */
+export const STUMP_POS: [number, number] = [12.9, 98.4];
+
 export const EMBER_LANDING_POS: [number, number, number] = [
   8.4,
   sampleTerrainHeight(8.4, 89.2),
@@ -162,12 +169,18 @@ export const HELI_PAD_ORIGIN_Y = STATION_HELIPAD_WORLD_POS[1] + 1.42;
 export const CUT_STATION = 150.8; // helipad: rotors spin up, lift-off
 export const CUT_BASE = 152.3;
 export const CUT_FALLS = 155.2; // the great waterfall seen from outside
-export const CUT_HEADPOOL = 157.0; // bucket goes into the river above the falls
+export const CUT_HEADPOOL = 156.4; // bucket comes down on its line into the river above the falls
 export const CUT_FIRE = 160.9; // water over the burning forest
 export const CUT_CREW = 167.4; // ground crew on the hoses
+export const CUT_JET = 171.6; // along one of the jets
+export const CUT_FACES = 175.6; // the crew from the front, fire out
+export const CUT_REVEAL = 179.8; // after the relief sequence: up and away
 const LIFTOFF = 152.7;
-const DIP_START = 157.5;
-const DIP_END = 159.2;
+/** Over the pool and standing still. */
+const HOVER_AT = 157.3;
+const WINCH_DOWN = 156.6;
+const DIP_START = 158.1;
+const DIP_END = 159.5;
 
 /** 0..1 rotor wash on the water above the falls. */
 export function headPoolWash(t: number): number {
@@ -228,7 +241,7 @@ export function evaluateHelicopterPose(tSec: number): HelicopterPose {
     // In over the lip of the falls, hover, bucket under water, and out again with the load
     const hoverY = poolY + BUCKET_LINE + HELI_HOOK_DROP + BUCKET_HEIGHT + 1.2;
     const dipY = poolY + BUCKET_LINE + HELI_HOOK_DROP + 0.95; // rim just under the surface
-    const inU = smoothstep(CUT_FALLS - 1.4, DIP_START, t);
+    const inU = smoothstep(CUT_FALLS - 1.4, HOVER_AT, t);
     const outU = Math.pow(Math.max(0, (t - DIP_END - 0.35) / (CUT_FIRE - DIP_END - 0.35)), 1.8);
     const dip = smoothstep(DIP_START - 0.3, DIP_START + 0.35, t) * (1 - smoothstep(DIP_END - 0.1, DIP_END + 0.9, t));
     const yawOut = Math.atan2(-70, 120);
@@ -236,9 +249,9 @@ export function evaluateHelicopterPose(tSec: number): HelicopterPose {
     return {
       visible,
       pos: [
-        poolX + (1 - inU) * -34 + Math.sin(yawOut) * outU * 44,
+        poolX + (1 - inU) * -34 + Math.sin(yawOut) * outU * 32,
         hoverY + (1 - inU) * 22 + (dipY - hoverY) * dip + outU * 11 + Math.sin(t * 2.1) * 0.12,
-        poolZ + (1 - inU) * 92 + Math.cos(yawOut) * outU * 44,
+        poolZ + (1 - inU) * 92 + Math.cos(yawOut) * outU * 32,
       ],
       pitch: -0.1 * Math.sin(inU * Math.PI) + 0.2 * Math.min(1, outU * 1.6),
       yaw: lerpAngleRad(Math.atan2(34, -92), yawOut, turn),
@@ -295,44 +308,39 @@ export interface BucketPose {
   /** Shackle at the top of the bucket. */
   pos: [number, number, number];
   hook: [number, number, number];
-  /** Line is under load (false while the bucket stands on the pad). */
-  taut: boolean;
+  /** Metres of line between hook and shackle; negative while it is still inside the cabin. */
+  line: number;
+  /** 0 = the folded bag in the cabin, 1 = hanging open. */
+  open: number;
 }
 
-/** The bucket stands beside the skids until the line lifts it, then trails the helicopter. */
-export function evaluateBucketPose(tSec: number): BucketPose {
+/** The bucket travels folded in the cabin, goes down on the winch above the falls and comes back up on the way home. */
+export function evaluateBucketPose(tSec: number): BucketPose | null {
+  const out = smoothstep(WINCH_DOWN, WINCH_DOWN + 1.6, tSec) * (1 - smoothstep(169.5, 174.5, tSec));
+  if (out <= 0) return null;
   const h = evaluateHelicopterPose(tSec);
   const hook: [number, number, number] = [h.pos[0], h.pos[1] - HELI_HOOK_DROP, h.pos[2]];
-  if (tSec < CUT_FALLS) {
-    const restY = STATION_HELIPAD_WORLD_POS[1] + BUCKET_HEIGHT;
-    const lift = Math.max(0, Math.min(1, (hook[1] - restY) / BUCKET_LINE));
-    const aside = 4.6 * Math.sqrt(1 - lift * lift);
-    return {
-      pos: [
-        hook[0] + Math.cos(h.yaw) * aside,
-        Math.max(restY, hook[1] - BUCKET_LINE),
-        hook[2] - Math.sin(h.yaw) * aside,
-      ],
-      hook,
-      taut: lift > 0.55,
-    };
-  }
+  const line = -HELI_HOOK_DROP + (BUCKET_LINE + HELI_HOOK_DROP) * out;
+  const open = smoothstep(0.1, 2.6, line);
+  if (line <= 0.05) return { pos: [hook[0], hook[1] - line, hook[2]], hook, line, open };
   // Swing: the load follows where the helicopter was a moment ago (never across a cut)
   const shotStart = tSec >= CUT_FIRE ? CUT_FIRE : CUT_FALLS;
   const past = evaluateHelicopterPose(Math.max(shotStart, tSec - 0.45));
-  let dx = (past.pos[0] - h.pos[0]) * 0.45;
-  let dz = (past.pos[2] - h.pos[2]) * 0.45;
+  const free = line / BUCKET_LINE;
+  let dx = (past.pos[0] - h.pos[0]) * 0.45 * free;
+  let dz = (past.pos[2] - h.pos[2]) * 0.45 * free;
   const d = Math.hypot(dx, dz);
-  const max = BUCKET_LINE * 0.45;
+  const max = line * 0.45;
   if (d > 1e-4) {
     const soft = (max * Math.tanh(d / max)) / d;
     dx *= soft;
     dz *= soft;
   }
   return {
-    pos: [hook[0] + dx, hook[1] - Math.sqrt(BUCKET_LINE ** 2 - dx * dx - dz * dz), hook[2] + dz],
+    pos: [hook[0] + dx, hook[1] - Math.sqrt(line ** 2 - dx * dx - dz * dz), hook[2] + dz],
     hook,
-    taut: true,
+    line,
+    open,
   };
 }
 
@@ -359,60 +367,91 @@ function fallsRel(x: number, y: number, z: number): [number, number, number] {
   return [FALLS_HEAD_POOL[0] + x, FALLS_HEAD_POOL[1] + y, FALLS_HEAD_POOL[2] + z];
 }
 
+/** Offset from the river's centreline, height above the water. */
+function riverRel(x: number, y: number, z: number): [number, number, number] {
+  return [riverCenterX(z) + x, riverWaterY(z) + y, z];
+}
+
+const EMBER_MID: [number, number] = [
+  (CAMPFIRE_POS[0] + EMBER_LANDING_POS[0]) / 2,
+  (CAMPFIRE_POS[2] + EMBER_LANDING_POS[2]) / 2,
+];
+
+/** Where the last sequence hands the camera back: low over the burnt bank, at the first shoots. */
+export const SPROUT_SPOT: [number, number] = [10.2, 88.3];
+export const RENEWAL_SHOT: Pick<CameraKeyframe, 'pos' | 'target' | 'fov'> = {
+  pos: posRel(10.75, 0.34, 89.7),
+  target: posRel(10.3, 0.17, 87.9),
+  fov: 34,
+};
+
+// Shots are cut on story beats; `fov` is the lens (48 = normal, small = long lens)
 export const CINEMATIC_CAMERA_KEYFRAMES: CameraKeyframe[] = [
-  // ACT 1 (0–22s): the great waterfall -> river gliding past the glade, mountain in sight
-  { time: 0.0, pos: [262, 92, -610], target: [372, 112, -1120] },
-  { time: 8.6, pos: [306, 88, -735], target: [377, 104, -1120] },
-  { time: 8.6, pos: posRel(24.0, 11.5, 150.0), target: [30.0, 9.5, 60.0], cut: true },
-  { time: 15.5, pos: posRel(16.5, 4.6, 123.0), target: [28.0, 8.6, 62.0] },
-  { time: 22.4, pos: posRel(12.6, 2.7, 111.0), target: [24.0, 8.2, 62.0] },
+  // ACT 1 (0–22s): the great waterfall -> skimming up the river -> deer drink -> the glade
+  { time: 0.0, pos: [262, 92, -610], target: [372, 112, -1120], fov: 50 },
+  { time: 8.6, pos: [306, 88, -735], target: [377, 104, -1120], fov: 42 },
+  { time: 8.6, pos: riverRel(0.2, 1.5, 162), target: riverRel(0.8, 3.0, 112), fov: 56, cut: true },
+  { time: 12.8, pos: riverRel(0.5, 1.05, 128), target: riverRel(0.4, 5.4, 76), fov: 52 },
+  { time: 12.8, pos: riverRel(-1.6, 1.3, 109.5), target: posRel(25.2, 1.05, 100.4), fov: 27, cut: true },
+  { time: 17.4, pos: riverRel(-2.2, 1.45, 107.6), target: posRel(25.3, 1.1, 99.6), fov: 25 },
+  { time: 17.4, pos: posRel(16.5, 5.2, 124.0), target: [27.0, 8.2, 62.0], fov: 46, cut: true },
+  { time: 22.4, pos: posRel(12.6, 2.9, 112.0), target: [24.0, 8.6, 62.0], fov: 44 },
 
   // ACT 2 (22–60s): SUV arrives -> everybody gets out, trunk is unloaded -> tent -> picnic
-  { time: 22.4, pos: posRel(-8.0, 2.6, 127.0), target: posRel(-23.0, 1.4, 146.0), cut: true },
-  { time: 27.0, pos: posRel(-6.4, 2.5, 119.5), target: posRel(-15.5, 1.3, 122.0) },
-  { time: 31.4, pos: posRel(-4.6, 2.2, 110.4), target: posRel(-8.9, 1.15, 104.4) },
-  { time: 36.4, pos: posRel(-5.6, 2.25, 110.9), target: posRel(-8.95, 1.05, 104.6) },
-  { time: 43.6, pos: posRel(-6.9, 2.15, 111.2), target: posRel(-8.6, 0.95, 105.6) },
-  { time: 43.6, pos: posRel(5.6, 2.5, 103.9), target: posRel(2.3, 0.6, 98.4), cut: true },
-  { time: 50.4, pos: posRel(3.2, 2.1, 104.3), target: posRel(2.0, 0.7, 98.4) },
-  { time: 50.4, pos: posRel(11.2, 2.7, 109.6), target: [13.8, 7.6, 86.0], cut: true },
-  { time: 54.4, pos: posRel(10.6, 2.3, 106.4), target: posRel(8.2, 1.1, 96.0) },
-  { time: 60.0, pos: posRel(8.9, 2.0, 102.3), target: posRel(4.2, 0.9, 97.2) },
+  { time: 22.4, pos: posRel(-11.6, 1.3, 126.0), target: posRel(-23.0, 1.4, 146.0), fov: 30, cut: true },
+  { time: 27.0, pos: posRel(-8.4, 1.7, 119.0), target: posRel(-15.5, 1.3, 122.0), fov: 42 },
+  { time: 31.4, pos: posRel(-4.6, 1.9, 110.4), target: posRel(-8.9, 1.15, 104.4), fov: 44 },
+  { time: 36.4, pos: posRel(-5.6, 2.05, 110.9), target: posRel(-8.95, 1.05, 104.6), fov: 44 },
+  { time: 43.6, pos: posRel(-6.9, 2.0, 111.2), target: posRel(-8.6, 0.95, 105.6), fov: 42 },
+  { time: 43.6, pos: posRel(5.6, 2.3, 103.9), target: posRel(2.3, 0.6, 98.4), fov: 48, cut: true },
+  { time: 50.4, pos: posRel(3.2, 1.9, 104.3), target: posRel(2.0, 0.7, 98.4), fov: 44 },
+  { time: 50.4, pos: posRel(11.2, 2.7, 109.6), target: [13.8, 7.6, 86.0], fov: 46, cut: true },
+  { time: 55.0, pos: posRel(10.6, 2.3, 106.4), target: posRel(8.2, 1.1, 96.0), fov: 44 },
+  { time: 55.0, pos: posRel(8.2, 1.25, 101.6), target: posRel(4.0, 0.85, 97.0), fov: 36, cut: true },
+  { time: 60.0, pos: posRel(7.0, 1.45, 102.2), target: posRel(3.8, 0.85, 97.1), fov: 34 },
 
   // ACT 3 (60–92s): packing by hand -> loading the car -> SUV drives off -> forgotten embers
-  { time: 60.0, pos: posRel(7.5, 1.5, 98.6), target: posRel(4.1, 0.5, 97.2), cut: true },
-  { time: 64.2, pos: posRel(6.7, 1.3, 98.9), target: posRel(4.1, 0.42, 97.2) },
-  { time: 64.2, pos: posRel(6.4, 2.4, 103.4), target: posRel(2.6, 0.7, 98.2), cut: true },
-  { time: 68.6, pos: posRel(4.6, 2.2, 104.2), target: posRel(2.6, 0.7, 98.2) },
-  { time: 68.6, pos: posRel(-6.3, 2.2, 111.0), target: posRel(-8.9, 1.0, 105.2), cut: true },
-  { time: 76.0, pos: posRel(-4.4, 2.6, 111.6), target: posRel(-8.8, 1.1, 104.2) },
-  { time: 78.2, pos: posRel(2.2, 4.2, 118.5), target: posRel(-7.4, 1.3, 108.5) },
-  { time: 80.5, pos: posRel(-1.0, 4.4, 121.0), target: posRel(-9.2, 1.35, 112.5) },
-  { time: 82.5, pos: posRel(-3.5, 4.4, 116.5), target: posRel(-14.5, 1.35, 120.0) },
-  { time: 85.5, pos: posRel(-5.5, 4.8, 122.0), target: posRel(-22.5, 1.3, 144.0) },
-  { time: 92.0, pos: posRel(9.4, 2.5, 100.9), target: posRel(7.6, 0.75, 95.6) },
+  { time: 60.0, pos: posRel(7.5, 1.5, 98.6), target: posRel(4.1, 0.5, 97.2), fov: 44, cut: true },
+  { time: 64.2, pos: posRel(6.7, 1.3, 98.9), target: posRel(4.1, 0.42, 97.2), fov: 42 },
+  { time: 64.2, pos: posRel(6.4, 2.0, 103.4), target: posRel(2.6, 0.75, 98.2), fov: 42, cut: true },
+  { time: 68.6, pos: posRel(4.6, 1.8, 104.2), target: posRel(2.6, 0.75, 98.2), fov: 40 },
+  { time: 68.6, pos: posRel(-6.3, 2.0, 111.0), target: posRel(-8.9, 1.0, 105.2), fov: 42, cut: true },
+  { time: 76.0, pos: posRel(-4.4, 2.4, 111.6), target: posRel(-8.8, 1.1, 104.2), fov: 42 },
+  { time: 78.2, pos: posRel(2.2, 3.4, 118.5), target: posRel(-7.4, 1.3, 108.5), fov: 40 },
+  { time: 80.5, pos: posRel(-1.0, 3.4, 121.0), target: posRel(-9.2, 1.35, 112.5), fov: 40 },
+  { time: 82.5, pos: posRel(-3.5, 3.4, 116.5), target: posRel(-14.5, 1.35, 120.0), fov: 40 },
+  { time: 85.6, pos: posRel(-5.5, 3.6, 120.0), target: posRel(-22.5, 1.3, 144.0), fov: 36 },
+  // The fireplace they left behind, the car disappearing beyond it
+  { time: 85.6, pos: posRel(11.6, 1.05, 91.6), target: posRel(4.4, 0.85, 99.6), fov: 46, cut: true },
+  { time: 90.8, pos: posRel(10.6, 0.95, 92.7), target: posRel(5.4, 0.7, 98.2), fov: 40 },
+  { time: 90.8, pos: posRel(9.6, 0.95, 97.4), target: posRel(7.6, 0.3, 95.6), fov: 30, cut: true },
 
-  // ACT 4 (92–114s): Push onto glowing BBQ/embers -> wind ember arcs to dry grass -> smoke -> flames
-  { time: 96.0, pos: posRel(9.2, 1.55, 98.0), target: posRel(7.6, 0.78, 95.6) },
-  { time: 100.0, pos: posRel(12.2, 2.3, 96.2), target: posRel(8.4, 0.65, 89.2) },
-  { time: 107.0, pos: posRel(12.6, 2.1, 95.4), target: posRel(8.4, 0.65, 89.2) },
-  { time: 114.0, pos: posRel(15.2, 4.2, 95.5), target: posRel(10.5, 1.8, 84.0) },
+  // ACT 4 (92–114s): the embers breathe -> one flies off -> smoke in the grass -> flames
+  { time: 96.2, pos: posRel(9.2, 0.75, 97.0), target: posRel(7.6, 0.32, 95.6), fov: 26 },
+  { time: 96.2, pos: posRel(EMBER_MID[0] + 4.4, 1.15, 96.4), target: posRel(CAMPFIRE_POS[0], 1.0, CAMPFIRE_POS[2]), fov: 34, cut: true },
+  { time: 100.0, pos: posRel(EMBER_MID[0] + 3.6, 0.9, 91.9), target: posRel(EMBER_LANDING_POS[0], 0.4, EMBER_LANDING_POS[2]), fov: 28 },
+  { time: 100.0, pos: posRel(9.7, 0.62, 90.75), target: posRel(8.45, 0.3, 89.15), fov: 30, cut: true },
+  { time: 104.4, pos: posRel(10.5, 0.66, 91.5), target: posRel(8.45, 0.42, 89.1), fov: 36 },
+  { time: 104.4, pos: posRel(13.4, 1.05, 95.6), target: posRel(8.6, 1.15, 88.6), fov: 46, cut: true },
+  { time: 109.0, pos: posRel(13.9, 1.5, 95.9), target: posRel(8.9, 1.4, 87.6), fov: 46 },
+  { time: 114.0, pos: posRel(15.2, 4.2, 95.5), target: posRel(10.5, 1.8, 84.0), fov: 48 },
 
   // ACT 5 (114–144s): Escaping wildfire uphill -> dramatic smoke column -> wide mountain firefront aerial
-  { time: 122.6, pos: posRel(5.2, 6.2, 97.0), target: posRel(2.2, 4.4, 75.0) },
+  { time: 122.6, pos: posRel(5.2, 6.2, 97.0), target: posRel(2.2, 4.4, 75.0), fov: 48 },
   // Under the burning broadleaf: limbs bend, crack and crash down in front of the lens
-  { time: 122.6, pos: posRel(1.6, 1.7, 88.2), target: posRel(-0.5, 4.5, 78.2), cut: true },
-  { time: 131.4, pos: posRel(1.0, 1.6, 87.4), target: posRel(-0.4, 3.2, 78.4) },
-  { time: 131.4, pos: posRel(18.0, 33.0, 119.0), target: posRel(11.0, 8.0, 73.0), cut: true },
-  { time: 136.2, pos: posRel(-3.0, 37.0, 124.0), target: posRel(11.5, 8.0, 73.5) },
+  { time: 122.6, pos: posRel(1.6, 1.7, 88.2), target: posRel(-0.5, 4.5, 78.2), fov: 48, cut: true },
+  { time: 131.4, pos: posRel(1.0, 1.6, 87.4), target: posRel(-0.4, 3.2, 78.4), fov: 48 },
+  // Low over the river: the burning bank and its light on the water
+  { time: 131.4, pos: riverRel(1.4, 1.9, 107.0), target: posRel(6.0, 6.2, 74.0), fov: 50, cut: true },
+  { time: 136.2, pos: riverRel(0.6, 2.6, 94.0), target: posRel(4.5, 7.4, 70.0), fov: 54 },
   // From afar: the whole valley is burning, smoke columns fill the sky
-  { time: 136.2, pos: [262, 80, 140], target: [-22, 92, 42], cut: true },
-  { time: 146.8, pos: [212, 70, 124], target: [-26, 96, 40] },
+  { time: 136.2, pos: [262, 80, 140], target: [-22, 92, 42], fov: 50, cut: true },
+  { time: 146.8, pos: [196, 66, 120], target: [-30, 92, 40], fov: 41 },
 
   // ACT 6 (144–176s): engines arrive -> rescue base lift-off -> bucket filled above the falls
   //                    -> water over the fire -> ground crew on the hoses
-  { time: 146.8, pos: posRel(-9.0, 5.5, 122.0), target: posRel(-12.0, 2.2, 108.0), cut: true },
-  { time: CUT_STATION, pos: posRel(-3.5, 3.2, 114.0), target: posRel(-11.2, 1.5, 103.5) },
+  { time: 146.8, pos: posRel(-8.2, 1.15, 112.5), target: posRel(-18.2, 2.3, 131.0), fov: 40, cut: true },
+  { time: CUT_STATION, pos: posRel(-5.2, 1.7, 110.6), target: posRel(-12.6, 1.9, 103.0), fov: 50 },
   // the lookout who saw the smoke, then the base as the helicopter takes off
   { time: CUT_STATION, pos: stationRel(-14.5, 38.2, 18.5), target: stationRel(-23, 33, -2), cut: true },
   { time: CUT_BASE, pos: stationRel(-17.5, 37.6, 17.5), target: stationRel(-23, 32.8, -2.5) },
@@ -420,26 +459,35 @@ export const CINEMATIC_CAMERA_KEYFRAMES: CameraKeyframe[] = [
   { time: CUT_FALLS, pos: stationRel(19, 18, 55), target: stationRel(-1, 14.5, -2) },
   { time: CUT_FALLS, pos: fallsRel(120, 26, 235), target: fallsRel(-6, -4, 40), cut: true },
   { time: CUT_HEADPOOL, pos: fallsRel(104, 25, 214), target: fallsRel(-4, 0, 40) },
-  { time: CUT_HEADPOOL, pos: fallsRel(30, 7.5, -20), target: fallsRel(0, 4, 0), cut: true },
-  { time: CUT_FIRE, pos: fallsRel(21, 9.5, -27), target: fallsRel(0, 6, 0) },
+  { time: CUT_HEADPOOL, pos: fallsRel(30, 7.5, -20), target: fallsRel(0, 4, 0), fov: 32, cut: true },
+  { time: CUT_FIRE, pos: fallsRel(21, 9.5, -27), target: fallsRel(0, 6, 0), fov: 36 },
   { time: CUT_FIRE, pos: posRel(22.5, 39.5, 102.0), target: posRel(13.2, 27.5, 73.5), cut: true },
   { time: CUT_CREW, pos: posRel(21.0, 41.0, 101.0), target: posRel(12.2, 25.0, 72.5) },
   { time: CUT_CREW, pos: posRel(0.4, 3.5, 105.2), target: posRel(0.6, 1.9, 84.0), cut: true },
-  { time: 175.5, pos: posRel(-0.4, 3.1, 102.6), target: posRel(0.6, 1.8, 82.0) },
+  { time: CUT_JET, pos: posRel(0.0, 3.2, 103.6), target: posRel(0.6, 1.8, 82.0) },
+  // Over a firefighter's shoulder, along the jet
+  { time: CUT_JET, pos: posRel(-6.0, 1.95, 99.4), target: posRel(0.6, 1.9, 82.0), fov: 40, cut: true },
+  { time: CUT_FACES, pos: posRel(-5.2, 1.8, 98.6), target: posRel(0.4, 1.7, 82.0), fov: 37 },
 
-  // ACT 7 (176–190s): Firefighters inspect burnt ground -> slow aerial contrast reveal (burned scar vs living forest)
-  { time: 181.5, pos: posRel(4.5, 3.4, 94.0), target: posRel(10.0, 1.4, 78.0) },
-  { time: 188.5, pos: posRel(-18.0, 48.0, 128.0), target: posRel(16.0, 9.0, 62.0) },
-  { time: 190.0, pos: posRel(-22.0, 46.0, 146.0), target: posRel(8.0, 12.0, 56.0) },
+  // ACT 7 (176–190s): the crew looks at the burnt ground -> slow aerial reveal (scar vs living forest)
+  { time: CUT_FACES, pos: posRel(2.4, 1.45, 87.4), target: posRel(-2.0, 1.35, 94.0), fov: 38, cut: true },
+  { time: CUT_REVEAL, pos: posRel(1.5, 1.5, 88.2), target: posRel(-2.2, 1.35, 94.0), fov: 35 },
+  // One unbroken take: from the first green shoot in the ash, up over the river,
+  // until the burnt patch, the living forest and the waterfall share the frame
+  { time: CUT_REVEAL, ...RENEWAL_SHOT, cut: true, rest: true },
+  { time: 183.4, pos: riverRel(-0.6, 6.5, 97.0), target: riverRel(0.6, 6.4, 50.0), fov: 46 },
+  { time: 188.6, pos: riverRel(-3.0, 27.0, 121.0), target: posRel(13.0, 13.0, 50.0), fov: 48 },
 
   // ACT 8 (190–200s): Slow serene pull to platform hero angle beneath fade to black & final message
-  { time: 196.0, pos: posRel(-16.0, 47.0, 138.0), target: posRel(5.0, 13.5, 46.0) },
+  { time: 195.0, pos: riverRel(-12.0, 44.0, 146.0), target: posRel(13.0, 14.0, 40.0) },
   {
     time: 200.0,
     pos: [...DEFAULT_CAMERA_POSITION],
     target: [...DEFAULT_CAMERA_TARGET],
   },
 ];
+
+export const NORMAL_FOV = 48;
 
 const scratchPosA = new Vector3();
 const scratchPosB = new Vector3();
@@ -449,6 +497,7 @@ const scratchTgtB = new Vector3();
 export function evaluateCinematicCamera(tSec: number): {
   pos: [number, number, number];
   target: [number, number, number];
+  fov: number;
 } {
   const t = Math.max(0, Math.min(200.0, tSec));
   const frames = CINEMATIC_CAMERA_KEYFRAMES;
@@ -467,7 +516,12 @@ export function evaluateCinematicCamera(tSec: number): {
 
   const span = Math.max(0.001, f2.time - f1.time);
   const rawU = Math.max(0, Math.min(1, (t - f1.time) / span));
-  const u = rawU * rawU * (3 - 2 * rawU);
+  // Moving when the shot starts and still moving when it ends; nothing parks at a cut
+  const inSlope = f1.rest ? 0 : f1.cut || i === 0 ? 0.9 : 0.45;
+  const outSlope = next.cut ? 0.9 : f2 === next ? 0 : 0.45;
+  const r2 = rawU * rawU;
+  const r3 = r2 * rawU;
+  const u = (r3 - 2 * r2 + rawU) * inSlope + (3 * r2 - 2 * r3) + (r3 - r2) * outSlope;
 
   const catmull = (v0: number, v1: number, v2: number, v3: number, s: number) => {
     const s2 = s * s;
@@ -512,6 +566,7 @@ export function evaluateCinematicCamera(tSec: number): {
   return {
     pos: [cx, safeY, cz],
     target: [tx, ty, tz],
+    fov: mixNum(f1.fov ?? NORMAL_FOV, f2.fov ?? NORMAL_FOV, u),
   };
 }
 

@@ -566,6 +566,26 @@ export async function loadFamilyCharacterRigs(): Promise<LoadedFamilyRoster | nu
   };
 }
 
+/** The same adult body in other working clothes: shirt, trousers. */
+export async function loadWorkerRigs(
+  outfits: ReadonlyArray<{ shirt: string; trousers: string }>
+): Promise<HumanRig[] | null> {
+  const body = await loadCinematicGLTF(ROLE_CONFIG.father.url);
+  if (!body) return null;
+  return outfits.map(({ shirt, trousers }) => {
+    const rig = buildCharacterRigFromGLTF('father', body);
+    rig.root.traverse((o) => {
+      const mat = (o as Mesh).material as MeshStandardMaterial | undefined;
+      const colour = mat?.name === 'father_JacketMat' ? shirt : mat?.name === 'father_PantsMat' ? trousers : null;
+      if (!mat || !colour) return;
+      // the colour is baked into the cloth's texture; the weave stays in the normal map
+      mat.map = null;
+      mat.color.set(colour);
+    });
+    return rig;
+  });
+}
+
 export async function loadFirefighterRigs(): Promise<HumanRig[] | null> {
   const ff = await loadCinematicGLTF(ROLE_CONFIG.firefighter.url);
   if (!ff) return null;
@@ -912,7 +932,7 @@ const ikDelta = new Quaternion();
 const ikWorldQ = new Quaternion();
 const ikParentQ = new Quaternion();
 
-function rotateBoneWorld(bone: Object3D, delta: Quaternion): void {
+export function rotateBoneWorld(bone: Object3D, delta: Quaternion): void {
   bone.getWorldQuaternion(ikWorldQ).premultiply(delta);
   (bone.parent as Object3D).getWorldQuaternion(ikParentQ).invert();
   bone.quaternion.copy(ikParentQ.multiply(ikWorldQ));

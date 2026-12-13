@@ -24,9 +24,12 @@ interface CinematicStoreState {
   volume: number;
   replayNonce: number;
   hasCompletedOnce: boolean;
+  /** The film stands still because the people and vehicles of this scene are still loading. */
+  isBuffering: boolean;
 
   tickIntro: (deltaSec: number) => void;
   setElapsedSec: (sec: number) => void;
+  setBuffering: (on: boolean) => void;
   skipIntro: () => void;
   completeIntro: () => void;
   replayIntro: () => void;
@@ -42,6 +45,7 @@ export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
   volume: 0.85,
   replayNonce: 0,
   hasCompletedOnce: false,
+  isBuffering: false,
 
   tickIntro: (deltaSec) => {
     const state = get();
@@ -58,6 +62,10 @@ export const useCinematicStore = create<CinematicStoreState>((set, get) => ({
   setElapsedSec: (sec) => {
     const clamped = Math.max(0, Math.min(CINEMATIC_TOTAL_DURATION, sec));
     set({ elapsedSec: clamped });
+  },
+
+  setBuffering: (on) => {
+    if (get().isBuffering !== on) set({ isBuffering: on });
   },
 
   skipIntro: () => {

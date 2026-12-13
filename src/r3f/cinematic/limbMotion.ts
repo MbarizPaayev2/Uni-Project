@@ -117,7 +117,8 @@ export function createLimb(spec: LimbSpec, index: number): Limb {
 
 export function evaluateLimb(b: Limb, t: number): LimbPose {
   const flame =
-    clamp01((t - b.tIgnite) / 5) * (1 - clamp01((t - b.tRest - 5) / 26)) * (t < b.tIgnite ? 0 : 1);
+    clamp01((t - b.tIgnite) / 5) * (1 - clamp01((t - b.tRest - 5) / 26)) * (t < b.tIgnite ? 0 : 1) *
+    (1 - clamp01((t - 176.4) / 2.8)); // the crews put everything out
 
   if (t < b.tCrack) {
     const k = clamp01((t - b.tIgnite) / (b.tCrack - b.tIgnite));

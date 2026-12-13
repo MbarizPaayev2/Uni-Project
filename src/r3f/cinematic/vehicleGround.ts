@@ -6,6 +6,8 @@
 // ============================================================
 
 import { Box3, CatmullRomCurve3, Matrix4, Object3D, Vector3, type Mesh } from 'three';
+import { RIVER_CUTOUT_MARGIN } from '@/r3f/environment/riverBedGeometry';
+import { carveRiverChannel, distanceToRiverBank } from '@/r3f/environment/riverMath';
 import { sampleCoarseTerrainHeight } from '@/r3f/environment/terrainMath';
 
 export const ROAD_HALF_WIDTH = 3.1;
@@ -63,9 +65,10 @@ function distanceToRoadCentre(x: number, z: number): number {
   return best;
 }
 
-/** Height of the drawn surface: terrain triangles, or the dirt road on top of them. */
+/** Height of the drawn surface: terrain triangles, the river bank cut into them, or the dirt road on top. */
 export function visibleGroundHeight(x: number, z: number, terrainSegs: number): number {
-  const ground = sampleCoarseTerrainHeight(x, z, terrainSegs);
+  const coarse = sampleCoarseTerrainHeight(x, z, terrainSegs);
+  const ground = distanceToRiverBank(x, z) < RIVER_CUTOUT_MARGIN ? carveRiverChannel(coarse, x, z) : coarse;
   const d = distanceToRoadCentre(x, z);
   return d >= ROAD_HALF_WIDTH ? ground : ground + Math.max(0, roadCrown(d / ROAD_HALF_WIDTH));
 }

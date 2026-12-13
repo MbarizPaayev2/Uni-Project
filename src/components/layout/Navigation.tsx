@@ -18,6 +18,7 @@ export const MVP_SECTIONS: Array<{
   { id: 'section-d',  labelAz: 'Yayılma Amilləri', short: 'D'  },
   { id: 'section-i',  labelAz: 'Koordinasiya',     short: 'I'  },
   { id: 'section-j',  labelAz: 'Mülki Müdafiə',    short: 'J'  },
+  { id: 'section-k',  labelAz: 'Yanğından Sonra',  short: 'K'  },
   { id: 'simulation', labelAz: '3D Simulyasiya',   short: 'S'  },
   { id: 'scenario',   labelAz: 'Ssenari',          short: 'Ss' },
   { id: 'quiz',       labelAz: 'Test',             short: 'T'  },
@@ -132,7 +133,7 @@ export const Navigation: React.FC<NavigationProps> = ({
         </span>
         <Link
           href="/teqdimat"
-          title="15 slaydlıq təqdimat"
+          title="20 slaydlıq təqdimat"
           className="px-2.5 py-1 rounded-hud border border-fire-600/60 bg-fire-600/15 text-[11px] font-mono text-fire-400 hover:bg-fire-600/25 transition-colors"
         >
           Təqdimat
@@ -233,7 +234,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             href="/teqdimat"
             className="w-full flex items-center justify-between px-5 py-3.5 text-left text-body border-t border-forest-700/70 bg-forest-900/40 text-fire-400"
           >
-            <span>Təqdimat (15 slayd)</span>
+            <span>Təqdimat (20 slayd)</span>
             <span className="text-[11px] font-mono">Aç</span>
           </Link>
           {onTogglePresenter && (

@@ -14,6 +14,7 @@ import { SectionCFireTypes } from '@/components/sections/SectionCFireTypes';
 import { SectionDSpreadFactors } from '@/components/sections/SectionDSpreadFactors';
 import { SectionICoordination } from '@/components/sections/SectionICoordination';
 import { SectionJCivilProtection } from '@/components/sections/SectionJCivilProtection';
+import { SectionKRecovery } from '@/components/sections/SectionKRecovery';
 import { SectionSimulationFrame } from '@/components/sections/SectionSimulationFrame';
 import { SectionScenarioFrame } from '@/components/sections/SectionScenarioFrame';
 import { SectionQuizFrame } from '@/components/sections/SectionQuizFrame';
@@ -38,6 +39,7 @@ const SECTION_IDS: readonly SectionId[] = [
   'section-d',
   'section-i',
   'section-j',
+  'section-k',
   'simulation',
   'scenario',
   'quiz',
@@ -54,6 +56,7 @@ const MemoSectionCFireTypes = React.memo(SectionCFireTypes);
 const MemoSectionDSpreadFactors = React.memo(SectionDSpreadFactors);
 const MemoSectionICoordination = React.memo(SectionICoordination);
 const MemoSectionJCivilProtection = React.memo(SectionJCivilProtection);
+const MemoSectionKRecovery = React.memo(SectionKRecovery);
 const MemoSectionScenarioFrame = React.memo(SectionScenarioFrame);
 const MemoSectionQuizFrame = React.memo(SectionQuizFrame);
 
@@ -254,7 +257,7 @@ export default function HomePage() {
       {/* ── Phase 6 Operational Scenario Briefing / Active Mission HUD / Evaluation ── */}
       <ScenarioMissionOverlay />
 
-      {/* ── Foreground Experience Flow (Canonical 10 MVP Sections) ── */}
+      {/* ── Foreground Experience Flow (Canonical 11 MVP Sections) ── */}
       <main
         id="main-content"
         style={isScenarioStage ? { display: 'none' } : undefined}
@@ -277,6 +280,7 @@ export default function HomePage() {
           <MemoSectionDSpreadFactors />
           <MemoSectionICoordination />
           <MemoSectionJCivilProtection />
+          <MemoSectionKRecovery />
         </div>
 
         {/* Simulation section lets open viewport center pass pointer events to SceneCanvas */}

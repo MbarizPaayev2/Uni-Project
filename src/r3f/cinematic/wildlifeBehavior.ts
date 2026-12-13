@@ -16,6 +16,7 @@ import {
   EMBER_LANDING_POS,
   PICNIC_CENTER_X,
   PICNIC_CENTER_Z,
+  STUMP_POS,
   WILDFIRE_CENTER_X,
   WILDFIRE_CENTER_Z,
   type CinematicStoryState,
@@ -283,7 +284,7 @@ function pushOutCircle(
  * Enforces hard obstacle & fire exclusion for all visible ground wildlife:
  *   - The river (animals keep to the bank they are on)
  *   - Campfire (7.6, 95.6, r >= 3.2m)
- *   - Fallen log (10.8, 95.8) & stump (8.3, 94.6)
+ *   - Fallen log (10.8, 95.8) & stump (STUMP_POS)
  *   - Picnic core (4.0, 96.5) & (3.5, 97.5) during t=24..76s (r >= 10.5m)
  *   - Dry grass ignition (8.4, 89.2) for t >= 98s & northern wildfire zone for t=102..176s
  */
@@ -300,7 +301,7 @@ export function resolveWildlifeCollisions(
   for (let iter = 0; iter < 3; iter++) {
     // Natural clearing props (always present)
     [px, pz] = pushOutCircle(px, pz, 10.8, 95.8, 1.35 + pad * 0.4); // fallen log
-    [px, pz] = pushOutCircle(px, pz, 8.3, 94.6, 0.85 + pad * 0.4); // tree stump
+    [px, pz] = pushOutCircle(px, pz, STUMP_POS[0], STUMP_POS[1], 0.85 + pad * 0.4); // tree stump
 
     // Picnic exclusion during Act 2-3 family presence (24..76s)
     if (tSec >= 24.0 && tSec <= 76.0) {
@@ -344,7 +345,7 @@ const GROUND_SCHEDULES: GroundActorSchedule[] = [
     species: 'stag',
     bodyRadius: 0.35,
     cullAfter: 125.0,
-    returnAt: 176.0,
+    returnAt: 188.0,
     phases: [
       hold(0.0, 11.0, 25.4, 97.6, 20.0, 98.0, 'eat'),
       hold(11.0, 15.0, 25.4, 97.6, 6.0, 108.0, 'idle'),
@@ -368,10 +369,9 @@ const GROUND_SCHEDULES: GroundActorSchedule[] = [
         ],
         'run'
       ),
-      hold(125.0, 176.0, 52.0, 168.0, 55.0, 175.0, 'idle'),
-      move(176.0, 183.5, [[-26.5, 121.0], [-23.0, 116.5], [-19.8, 113.5]], 'walk'),
-      hold(183.5, 191.5, -19.8, 113.5, -8.0, 105.0, 'eat'),
-      hold(191.5, 200.5, -19.8, 113.5, -6.0, 102.0, 'idle'),
+      hold(125.0, 188.0, 52.0, 168.0, 55.0, 175.0, 'idle'),
+      move(188.0, 196.0, [[35.0, 124.0], [31.5, 116.0], [28.5, 108.0]], 'walk'),
+      hold(196.0, 200.5, 28.5, 108.0, 20.0, 104.0, 'idle'),
     ],
   },
   {
@@ -379,7 +379,7 @@ const GROUND_SCHEDULES: GroundActorSchedule[] = [
     species: 'deer',
     bodyRadius: 0.3,
     cullAfter: 125.5,
-    returnAt: 176.5,
+    returnAt: 188.6,
     phases: [
       hold(0.0, 9.0, 24.9, 102.4, 19.5, 102.0, 'eat'),
       hold(9.0, 12.5, 24.9, 102.4, 12.0, 112.0, 'idle'),
@@ -401,10 +401,9 @@ const GROUND_SCHEDULES: GroundActorSchedule[] = [
         ],
         'run'
       ),
-      hold(125.5, 176.5, 55.0, 172.0, 58.0, 178.0, 'idle'),
-      move(176.5, 184.0, [[-28.0, 122.5], [-24.5, 118.2], [-21.6, 115.2]], 'walk'),
-      hold(184.0, 189.5, -21.6, 115.2, -10.0, 104.0, 'idle'),
-      hold(189.5, 200.5, -21.6, 115.2, -12.0, 108.0, 'eat'),
+      hold(125.5, 188.6, 55.0, 172.0, 58.0, 178.0, 'idle'),
+      move(188.6, 196.6, [[38.0, 127.0], [34.5, 119.0], [31.5, 111.5]], 'walk'),
+      hold(196.6, 200.5, 31.5, 111.5, 24.0, 108.0, 'eat'),
     ],
   },
   {
@@ -412,7 +411,7 @@ const GROUND_SCHEDULES: GroundActorSchedule[] = [
     species: 'deer',
     bodyRadius: 0.28,
     cullAfter: 126.0,
-    returnAt: 177.0,
+    returnAt: 189.2,
     phases: [
       move(0.0, 8.0, [[30.5, 107.5], [28.0, 106.6], [25.6, 106.0]], 'walk'),
       hold(8.0, 17.0, 25.6, 106.0, 19.5, 105.6, 'eat'),
@@ -434,10 +433,9 @@ const GROUND_SCHEDULES: GroundActorSchedule[] = [
         ],
         'run'
       ),
-      hold(126.0, 177.0, 58.0, 176.0, 61.0, 182.0, 'idle'),
-      move(177.0, 184.5, [[-25.0, 123.0], [-21.5, 119.0], [-18.2, 116.2]], 'walk'),
-      hold(184.5, 193.0, -18.2, 116.2, -7.0, 106.0, 'eat'),
-      hold(193.0, 200.5, -18.2, 116.2, -6.0, 104.0, 'idle'),
+      hold(126.0, 189.2, 58.0, 176.0, 61.0, 182.0, 'idle'),
+      move(189.2, 197.2, [[40.5, 130.0], [37.0, 122.5], [34.0, 115.0]], 'walk'),
+      hold(197.2, 200.5, 34.0, 115.0, 26.0, 111.0, 'eat'),
     ],
   },
   {

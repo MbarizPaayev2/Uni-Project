@@ -9,6 +9,7 @@
 // ============================================================
 
 import { Vector3 } from 'three';
+import { FilmScore } from './filmScore';
 import { useSimulationStore } from '@/store/simulationStore';
 import { FALLS_FRONT_Z, FALLS_X, distanceToRiverBank } from '@/r3f/environment/riverMath';
 import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
@@ -139,9 +140,7 @@ export class CinematicAudioEngine {
   private radioStaticGain: GainNode | null = null;
 
   // Subtle Cinematic Underscore
-  private musicGain: GainNode | null = null;
-  private musicOscA: OscillatorNode | null = null;
-  private musicOscB: OscillatorNode | null = null;
+  private score: FilmScore | null = null;
 
   private buffers: Partial<Record<AudioKey, AudioBuffer>> = {};
   private loadedLoopsStarted = new Set<AudioKey>();
@@ -562,28 +561,8 @@ export class CinematicAudioEngine {
       this.persistentNodes.push(radioSrc);
       this.radioStaticGain = radioStaticGain;
 
-      // 6. Subtle Cinematic Ambient Underscore Pad
-      const padOscA = ctx.createOscillator();
-      padOscA.type = 'sine';
-      padOscA.frequency.value = 196;
-      const padOscB = ctx.createOscillator();
-      padOscB.type = 'triangle';
-      padOscB.frequency.value = 293.66;
-      const padFilter = this.trackNode(ctx.createBiquadFilter());
-      padFilter.type = 'lowpass';
-      padFilter.frequency.value = 420;
-      const musicGain = this.trackNode(ctx.createGain());
-      musicGain.gain.value = 0.0;
-      padOscA.connect(padFilter);
-      padOscB.connect(padFilter);
-      padFilter.connect(musicGain).connect(comp);
-      padOscA.start();
-      padOscB.start();
-      this.scheduledSources.push(padOscA, padOscB);
-      this.persistentNodes.push(padOscA, padOscB);
-      this.musicOscA = padOscA;
-      this.musicOscB = padOscB;
-      this.musicGain = musicGain;
+      // 6. Music, past the effects' compressor so that a roaring fire does not pump it
+      this.score = new FilmScore(ctx, master);
 
       void this.preloadRealAudioBuffers();
 
@@ -1131,7 +1110,9 @@ export class CinematicAudioEngine {
     heliPos: Vector3,
     muted: boolean,
     volume: number,
-    cues?: CinematicAudioMotionCues
+    cues: CinematicAudioMotionCues | undefined,
+    /** Film second, for the music. */
+    film: number
   ): void {
     if (this.disposed) return;
 
@@ -1145,6 +1126,7 @@ export class CinematicAudioEngine {
     this.lastTSec = tSec;
 
     if (muted) {
+      this.score?.pause();
       // Keep edge-trigger and cadence trackers synced while muted so unmuting mid-scene
       // never fires stale queued doors, ignition, or footsteps.
       this.prevSuvDoorsOpen = story.suvDoorsOpenT > 0.35;
@@ -1178,7 +1160,11 @@ export class CinematicAudioEngine {
     const now = this.ctx.currentTime;
     const targetMaster = Math.max(0, Math.min(1, volume)) * 0.84;
     this.masterGain.gain.setTargetAtTime(targetMaster, now, 0.08);
-    if (targetMaster <= 0.001) return;
+    if (targetMaster <= 0.001) {
+      this.score?.pause();
+      return;
+    }
+    this.score?.follow(film);
 
     // ------------------------------------------------------------------
     // a) Forest Ambience & Wildlife
@@ -1551,38 +1537,13 @@ export class CinematicAudioEngine {
       now,
       0.14
     );
-
-    // ------------------------------------------------------------------
-    // f) Subtle Cinematic Underscore
-    // ------------------------------------------------------------------
-    let targetPadVol = 0.0;
-    let freqA = 196;
-    let freqB = 293.66;
-    if (story.sceneNumber <= 2) {
-      targetPadVol = 0.028;
-      freqA = 196;
-      freqB = 293.66;
-    } else if (story.sceneNumber === 4 || story.sceneNumber === 5) {
-      targetPadVol = 0.04 * Math.max(0.4, story.wildfireScale);
-      freqA = 146.83;
-      freqB = 220.0;
-    } else if (story.sceneNumber === 6) {
-      targetPadVol = 0.036;
-      freqA = 164.81;
-      freqB = 246.94;
-    } else if (story.sceneNumber >= 7) {
-      targetPadVol = 0.056 * (1 - story.handoverFadeOut);
-      freqA = 196;
-      freqB = 293.66;
-    }
-    this.musicOscA?.frequency.setTargetAtTime(freqA, now, 0.45);
-    this.musicOscB?.frequency.setTargetAtTime(freqB, now, 0.45);
-    this.musicGain?.gain.setTargetAtTime(targetPadVol, now, 0.35);
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.score?.dispose();
+    this.score = null;
 
     for (const s of this.scheduledSources) {
       try {

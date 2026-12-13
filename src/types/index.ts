@@ -240,6 +240,7 @@ export type SectionId =
   | 'section-d'
   | 'section-i'
   | 'section-j'
+  | 'section-k'
   | 'simulation'
   | 'scenario'
   | 'quiz'

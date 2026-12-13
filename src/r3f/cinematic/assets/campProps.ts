@@ -31,6 +31,7 @@ import { cloneIsolatedGLTF, loadCinematicGLTF } from './assetLoader';
 import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
 
 import { PACK_ITEMS, type PackItemId } from '../familyChoreography';
+import { STUMP_POS } from '../timeline';
 
 function createCheckeredBlanketTexture(): CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -493,12 +494,11 @@ export async function buildCampSiteAssembly(
     root.add(logs);
   }
 
-  // Natural tree stump & fallen log framing back-left glade cleanly outside all character paths
+  // Tree stump by the river, well away from the fireplace; fallen log at the edge of the glade
   if (stumpGltf) {
     const stump = cloneIsolatedGLTF(stumpGltf, true);
     normalizePropToHeight(stump, 0.72);
-    const sx = picnicCenterX + 4.3;
-    const sz = picnicCenterZ - 1.9;
+    const [sx, sz] = STUMP_POS;
     stump.position.set(sx, sampleTerrainHeight(sx, sz) - 0.03, sz);
     root.add(stump);
   }
