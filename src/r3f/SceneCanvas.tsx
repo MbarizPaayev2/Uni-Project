@@ -4,6 +4,7 @@ import React, { Component, Suspense, useEffect, useState } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import { ACESFilmicToneMapping, PCFSoftShadowMap, PerspectiveCamera } from 'three';
 import { useSimulationStore } from '@/store/simulationStore';
+import { AdaptiveResolution } from '@/r3f/AdaptiveResolution';
 import { ForestEnvironment } from '@/r3f/environment/ForestEnvironment';
 import { ScenePointLightRig } from '@/r3f/environment/ScenePointLightRig';
 import { FireSimulationVisuals } from '@/r3f/fire/FireSimulationVisuals';
@@ -199,6 +200,7 @@ export function SceneCanvas({
           style={{ width: '100%', height: '100%', display: 'block' }}
         >
           <CanvasViewportSync />
+          <AdaptiveResolution maxDpr={Array.isArray(dpr) ? dpr[1] : dpr} />
           {/* ── Camera Framing & Controlled OrbitControls ── */}
           <CameraRig
             enableOrbitControls={enableOrbitControls}

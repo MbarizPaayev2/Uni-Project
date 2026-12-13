@@ -10,6 +10,7 @@ import {
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   Object3D,
+  type SkinnedMesh,
 } from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -56,6 +57,26 @@ export function loadCinematicGLTF(url: string): Promise<GLTF | null> {
 }
 
 /**
+ * One transmissive pane makes three.js draw the whole scene a second time, every frame.
+ * Car windows do not need real refraction: a thin tinted film over the same texture does it.
+ */
+function makePlainGlass(mat: MeshPhysicalMaterial): void {
+  mat.transmission = 0;
+  mat.transmissionMap = null;
+  mat.transparent = true;
+  mat.depthWrite = false;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#include <map_fragment>
+       diffuseColor.rgb = mix(vec3(0.05, 0.07, 0.07), diffuseColor.rgb, smoothstep(0.0, 0.5, diffuseColor.a));
+       diffuseColor.a = max(diffuseColor.a, 0.34);`
+    );
+  };
+  mat.customProgramCacheKey = () => 'plain-glass';
+}
+
+/**
  * Deep-clones a loaded GLTF scene (preserving SkinnedMesh bone bindings safely)
  * and clones materials per instance so tinting/emissives stay isolated.
  */
@@ -66,7 +87,8 @@ export function cloneIsolatedGLTF(gltf: GLTF, castShadow = true): Object3D {
     if (!mesh.isMesh) return;
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
+    // A skinned body moves out of the box it was modelled in; everything else can be skipped when out of shot
+    mesh.frustumCulled = !(mesh as SkinnedMesh).isSkinnedMesh;
 
     if (mesh.geometry) {
       mesh.geometry.userData.__sharedGltfGeometry = true;
@@ -82,6 +104,7 @@ export function cloneIsolatedGLTF(gltf: GLTF, castShadow = true): Object3D {
           clonedMat.flatShading = false;
           clonedMat.envMapIntensity = Math.max(clonedMat.envMapIntensity ?? 1.0, 1.15);
           clonedMat.needsUpdate = true;
+          if (clonedMat instanceof MeshPhysicalMaterial && clonedMat.transmission > 0) makePlainGlass(clonedMat);
         }
         return clonedMat;
       };

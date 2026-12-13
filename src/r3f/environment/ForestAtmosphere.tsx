@@ -7,6 +7,7 @@ import {
   Color,
   DataTexture,
   DirectionalLight,
+  HemisphereLight,
   EquirectangularReflectionMapping,
   LinearFilter,
   Mesh,
@@ -22,6 +23,7 @@ import {
 import { useForestInitStore } from '@/store/forestInitStore';
 import { useSimulationStore } from '@/store/simulationStore';
 import { cinematicSky } from '@/r3f/cinematic/cinematicSky';
+import { cinematicLook } from '@/r3f/cinematic/cinematicLook';
 import { compileObjectAsync } from './asyncShaderCompile';
 
 const pmremTargetCache = new WeakMap<WebGLRenderer, WebGLRenderTarget>();
@@ -45,6 +47,7 @@ const SKY_VERTEX_SHADER = `
 `;
 
 const SKY_FRAGMENT_SHADER = `
+  uniform float uOpen; // film only: a clear midday sky instead of the deep one
   uniform vec3 uZenithColor;
   uniform vec3 uMidColor;
   uniform vec3 uHorizonColor;
@@ -99,12 +102,14 @@ const SKY_FRAGMENT_SHADER = `
       col = mix(col, mix(bank, blaze, smoothstep(0.30, 0.62, c + 0.10 - h * 0.25)), w * 0.92);
     }
 
+    col = mix(col, pow(max(col, 0.0), vec3(0.66, 0.6, 0.55)), uOpen);
     gl_FragColor = vec4(col, 1.0);
   }
 `;
 
 const SUN_OFFSET: [number, number, number] = [220, 145, -140];
 const SHADOW_HALF_EXTENT = 310;
+const BASE_EXPOSURE = 1.14;
 
 function smoothstepJS(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
@@ -180,6 +185,7 @@ export const ForestAtmosphere: React.FC = () => {
   const { gl, scene, camera } = useThree();
 
   const sunLightRef = useRef<DirectionalLight | null>(null);
+  const hemiRef = useRef<HemisphereLight | null>(null);
   const skyMeshRef = useRef<Mesh | null>(null);
   const lastShadowFocusRef = useRef(new Vector3(99999, 0, 99999));
   const lookDirScratch = useMemo(() => new Vector3(), []);
@@ -192,6 +198,7 @@ export const ForestAtmosphere: React.FC = () => {
       side: BackSide,
       depthWrite: false,
       uniforms: {
+        uOpen: { value: 0 },
         uZenithColor: { value: new Color('#3d5e75') },
         uMidColor: { value: new Color('#6f8f9e') },
         uHorizonColor: { value: new Color('#bdb090') },
@@ -321,6 +328,8 @@ export const ForestAtmosphere: React.FC = () => {
   const shadowMapSize =
     qualityPreset === 'high' ? 2048 : qualityPreset === 'medium' ? 1024 : 512;
   const castShadows = qualityPreset !== 'low';
+  const sunBase = castShadows ? 3.45 : 1.55;
+  const hemiBase = castShadows ? 0.88 : 0.58;
 
   useEffect(() => {
     const light = sunLightRef.current;
@@ -362,6 +371,12 @@ export const ForestAtmosphere: React.FC = () => {
   useFrame(() => {
     skyMaterial.uniforms.uFire.value.set(cinematicSky.dirX, cinematicSky.dirZ, cinematicSky.fireGlow);
     const light = sunLightRef.current;
+    // Light and exposure belong to the film while it runs, to the simulation afterwards
+    const look = cinematicLook.active ? cinematicLook.look : null;
+    gl.toneMappingExposure = look ? look.exposure : BASE_EXPOSURE;
+    skyMaterial.uniforms.uOpen.value = look ? look.lift : 0;
+    if (hemiRef.current) hemiRef.current.intensity = hemiBase * (look ? look.sky : 1);
+    if (light) light.intensity = sunBase * (look ? look.sun : 1);
     if (!light || !castShadows) return;
 
     camera.getWorldDirection(lookDirScratch);
@@ -410,7 +425,7 @@ export const ForestAtmosphere: React.FC = () => {
           canopy, so the forest floor lit up flat and far too bright. The
           shadowless preset gets a weaker sun and sky fill instead, which
           approximates the canopy occlusion the shadow map would provide. */}
-      <hemisphereLight args={['#a9c6d8', '#33432a', castShadows ? 0.88 : 0.58]} />
+      <hemisphereLight ref={hemiRef} args={['#a9c6d8', '#33432a', hemiBase]} />
 
       {/* Subtle Ambient Fill so dense canopy interiors stay textured rather than pitch black */}
       <ambientLight intensity={castShadows ? 0.3 : 0.26} color="#40523e" />
@@ -419,7 +434,7 @@ export const ForestAtmosphere: React.FC = () => {
       <directionalLight
         ref={sunLightRef}
         position={SUN_OFFSET}
-        intensity={castShadows ? 3.45 : 1.55}
+        intensity={sunBase}
         color="#ffdca8"
         castShadow={castShadows}
         shadow-mapSize={[shadowMapSize, shadowMapSize]}

@@ -68,6 +68,8 @@ export interface HelicopterAssembly {
   bucketRigGroup: Group;
   /** Unit-length line from the shackle up to the belly hook. */
   bucketLine: Mesh;
+  /** The bucket itself, without its line. */
+  bucketBody: Object3D | null;
   waterSurfaceObj: Object3D | null;
   dumpValveObj: Object3D | null;
   waterFullY: number;
@@ -594,6 +596,7 @@ export function buildDetailedHelicopter(
   let waterSurfaceObj: Object3D | null = null;
   let dumpValveObj: Object3D | null = null;
   let waterFullY = 0;
+  let bucketBody: Object3D | null = null;
   if (bucketGltf) {
     const bucket = cloneIsolatedGLTF(bucketGltf, true);
     waterSurfaceObj = bucket.getObjectByName('WaterSurface') ?? null;
@@ -602,6 +605,7 @@ export function buildDetailedHelicopter(
       waterFullY = waterSurfaceObj.position.y;
     }
     bucketRigGroup.add(bucket);
+    bucketBody = bucket;
   }
   root.add(bucketRigGroup);
 
@@ -611,6 +615,7 @@ export function buildDetailedHelicopter(
     tailRotorPivot,
     bucketRigGroup,
     bucketLine,
+    bucketBody,
     waterSurfaceObj,
     dumpValveObj,
     waterFullY,

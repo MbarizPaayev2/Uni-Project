@@ -5,7 +5,7 @@
 // ============================================================
 
 import { sampleTerrainHeight } from '@/r3f/environment/terrainMath';
-import { PLANE_CUT, PLANE_END } from './filmClock';
+import { PLANE_CUT, PLANE_END, filmToHeli } from './filmClock';
 import { evaluateHelicopterPose } from './timeline';
 
 const step = (a: number, b: number, x: number): number => {
@@ -85,7 +85,7 @@ export function evaluateTankerCamera(film: number): { pos: [number, number, numb
   const p = tankerPosition(s);
   if (s < CUT_SIDE) {
     // The helicopter clears the frame, the tanker grows out of the haze behind it
-    const h = evaluateHelicopterPose(film).pos;
+    const h = evaluateHelicopterPose(filmToHeli(film)).pos;
     const k = step(0.2, 1.5, s);
     const x = 36;
     const z = 40;

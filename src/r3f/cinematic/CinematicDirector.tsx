@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
+  Camera,
   CatmullRomCurve3,
   Color,
   Group,
@@ -10,6 +11,7 @@ import {
   Mesh,
   MeshStandardMaterial,
   Object3D,
+  PerspectiveCamera,
   Quaternion,
   TubeGeometry,
   Vector3,
@@ -70,8 +72,13 @@ import {
   type CinematicAudioMotionCues,
 } from './cinematicAudio';
 import { CinematicEffects } from './CinematicEffects';
+import { FirstSpark } from './FirstSpark';
 import { evaluateCarPose } from './carDrive';
-import { PLANE_CUT, filmToStory } from './filmClock';
+import { CONVOY_END, PLANE_CUT, RELIEF_CUT, filmToHeli, filmToStory } from './filmClock';
+import { CinemaLens } from './CinemaLens';
+import { cinematicLook, evaluateLook } from './cinematicLook';
+import { RELIEF_L200, RELIEF_RENEWAL, evaluateServiceCamera, serviceShotActive } from './serviceRoute';
+import { ServiceUnits } from './serviceUnits';
 import { evaluateTankerCamera, tankerPosition, tankerVisible } from './tankerFlight';
 import {
   CINEMATIC_FIRE_PARAMS,
@@ -88,6 +95,7 @@ import {
   CUT_STATION,
   EMBER_LANDING_POS,
   HOSE_TARGETS,
+  NORMAL_FOV,
   STATION_BASE_Y,
   evaluateBucketPose,
   evaluateCinematicCamera,
@@ -123,6 +131,25 @@ function smooth(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
+function setLens(camera: Camera, fov: number): void {
+  const cam = camera as PerspectiveCamera;
+  if (!cam.isPerspectiveCamera || Math.abs(cam.fov - fov) < 0.005) return;
+  cam.fov = fov;
+  cam.updateProjectionMatrix();
+}
+
+/** The small, slow sway of a camera on a person's shoulder. A long lens shows less of it. */
+function holdCamera(camera: Camera, film: number, amount: number): void {
+  if (amount <= 0) return;
+  const lens = ((camera as PerspectiveCamera).fov ?? NORMAL_FOV) / NORMAL_FOV;
+  const k = amount * lens * 0.0052;
+  const n = (a: number, b: number, c: number) =>
+    Math.sin(film * a) * 0.55 + Math.sin(film * b + 1.7) * 0.3 + Math.sin(film * c + 4.1) * 0.15;
+  camera.rotateX(n(1.13, 2.37, 5.9) * k);
+  camera.rotateY(n(0.91, 2.05, 4.7) * k);
+  camera.rotateZ(n(0.67, 1.49, 3.3) * k * 0.7);
+}
+
 const CINEMATIC_WIND = windDirectionToVector2(CINEMATIC_FIRE_PARAMS.windDirection);
 
 const CREW_START_SPOTS: ReadonlyArray<[number, number]> = [
@@ -145,6 +172,8 @@ interface EmergencyWaveAssets {
   station: MountainStationAssembly | null;
   hoseMeshes: Mesh[];
   hoseMat: MeshStandardMaterial;
+  /** Forest guard, Red Crescent and the state water service. */
+  services: ServiceUnits | null;
 }
 
 interface MountedStageAssets {
@@ -154,6 +183,9 @@ interface MountedStageAssets {
   suv?: CarAssembly | null;
   emergency?: EmergencyWaveAssets | null;
 }
+
+/** A model that fails to load must not stop the film for good. */
+const MAX_HOLD_SEC = 20;
 
 export const CinematicDirector: React.FC = () => {
   const status = useCinematicStore((s) => s.status);
@@ -192,6 +224,8 @@ export const CinematicDirector: React.FC = () => {
   const carRollAngleRef = useRef<number>(0);
   const prevTruckPosRef = useRef<[Vector3 | null, Vector3 | null]>([null, null]);
   const truckRollAngleRef = useRef<[number, number]>([0, 0]);
+  const seekDriftRef = useRef(0);
+  const heldSecRef = useRef(0);
   const lastElapsedRef = useRef<number>(0);
   const lastStoreSyncMsRef = useRef<number>(0);
   const lastSyncedStoreSecRef = useRef<number>(0);
@@ -372,10 +406,11 @@ export const CinematicDirector: React.FC = () => {
       if (wave3State !== 'idle' || cancelled || !group || !stageRef.current) return;
       wave3State = 'loading';
       try {
-        const [firefighters, fleet, station] = await Promise.all([
+        const [firefighters, fleet, station, services] = await Promise.all([
           loadFirefighterRigs(),
           loadEmergencyFleet(),
           loadMountainStation(),
+          ServiceUnits.load(),
         ]);
         if (cancelled || !group || !stageRef.current || !firefighters || !fleet) {
           if (firefighters) firefighters.forEach((f) => disposeHierarchy(f.root));
@@ -385,6 +420,7 @@ export const CinematicDirector: React.FC = () => {
             disposeVehicleAssembly(fleet.heli.root);
           }
           if (station) disposeHierarchy(station.root);
+          services?.dispose();
           wave3State = 'idle';
           return;
         }
@@ -440,6 +476,7 @@ export const CinematicDirector: React.FC = () => {
           station.root.rotation.y = STATION_YAW_RAD;
           station.root.visible = true;
           await compileObjectAsync(gl, station.root, camera, scene);
+          if (!cancelled) await warmDrawBelowGround(station.root, group, camera, sampleTerrainHeight(camera.position.x, camera.position.z));
         }
 
         const warmTargets: Object3D[] = [
@@ -459,6 +496,15 @@ export const CinematicDirector: React.FC = () => {
           await warmDrawBelowGround(obj, group, camera, groundBase);
           if (prevParent) prevParent.add(obj);
         }
+        for (const obj of services ? [...services.root.children] : []) {
+          if (cancelled) break;
+          services!.root.remove(obj);
+          obj.visible = true;
+          await compileObjectAsync(gl, obj, camera, scene);
+          if (!cancelled) await warmDrawBelowGround(obj, group, camera, groundBase);
+          obj.visible = false;
+          services!.root.add(obj);
+        }
 
         if (cancelled || !group || !stageRef.current) {
           hoseMeshes.forEach((h) => {
@@ -471,6 +517,7 @@ export const CinematicDirector: React.FC = () => {
           disposeVehicleAssembly(fleet.truck2.root);
           disposeVehicleAssembly(fleet.heli.root);
           if (station) disposeHierarchy(station.root);
+          services?.dispose();
           wave3State = 'idle';
           return;
         }
@@ -484,6 +531,10 @@ export const CinematicDirector: React.FC = () => {
         });
         group.add(fleet.truck1.root, fleet.truck2.root, fleet.heli.root);
         if (station) group.add(station.root);
+        if (services) {
+          services.hideAll();
+          group.add(services.root);
+        }
 
         stageRef.current.emergency = {
           firefighters,
@@ -493,6 +544,7 @@ export const CinematicDirector: React.FC = () => {
           station,
           hoseMeshes,
           hoseMat,
+          services,
         };
         wave3State = 'ready';
       } catch {
@@ -530,6 +582,7 @@ export const CinematicDirector: React.FC = () => {
 
       if (!cancelled && group) {
         await compileObjectAsync(gl, camp.root, camera, scene);
+        if (!cancelled) await warmDrawBelowGround(camp.root, group, camera, sampleTerrainHeight(camera.position.x, camera.position.z));
       }
       if (!cancelled && group && wildlife) {
         const reps = [
@@ -593,6 +646,9 @@ export const CinematicDirector: React.FC = () => {
       }
       audio.dispose();
       audioRef.current = null;
+      useCinematicStore.getState().setBuffering(false);
+      cinematicLook.active = false;
+      setLens(camera, NORMAL_FOV);
 
       if (roadMeshRef.current) {
         group.remove(roadMeshRef.current);
@@ -644,6 +700,10 @@ export const CinematicDirector: React.FC = () => {
           em.firefighters.forEach((f) => disposeHierarchy(f.root));
           em.hoseMeshes.forEach((h) => disposeHierarchy(h));
           em.hoseMat.dispose();
+          if (em.services) {
+            group.remove(em.services.root);
+            em.services.dispose();
+          }
         }
       }
     };
@@ -662,12 +722,21 @@ export const CinematicDirector: React.FC = () => {
     }
 
     // Detect external seek (cinematic:seek) without triggering 60Hz Zustand writes
+    let sought = false;
     if (Math.abs(store.elapsedSec - lastSyncedStoreSecRef.current) > 0.25) {
+      sought = true;
+      seekDriftRef.current += Math.abs(store.elapsedSec - elapsedRef.current);
       elapsedRef.current = store.elapsedSec;
       lastSyncedStoreSecRef.current = store.elapsedSec;
     } else {
-      const clampedDt = Math.max(0, Math.min(0.08, delta));
-      elapsedRef.current += clampedDt;
+      // Dragged ahead of the loading: wait for the actors instead of showing an empty stage
+      const due = filmToStory(elapsedRef.current);
+      const stage = stageRef.current;
+      const missing = stage !== null && ((due >= 20 && !stage.family) || (due >= 146.8 && !stage.emergency));
+      heldSecRef.current = missing ? heldSecRef.current + Math.min(0.5, delta) : 0;
+      const hold = missing && heldSecRef.current < MAX_HOLD_SEC;
+      store.setBuffering(hold);
+      if (!hold) elapsedRef.current += Math.max(0, Math.min(0.08, delta));
     }
 
     if (elapsedRef.current >= CINEMATIC_TOTAL_DURATION) {
@@ -686,8 +755,11 @@ export const CinematicDirector: React.FC = () => {
       store.setElapsedSec(film);
     }
 
-    const { isMuted, volume } = store;
-    const jumpDetected = Math.abs(film - lastElapsedRef.current) > 1.8;
+    const isMuted = store.isMuted || useCinematicStore.getState().isBuffering;
+    const { volume } = store;
+    // Many short steps of a slow drag add up to a jump as well
+    const jumpDetected = Math.abs(film - lastElapsedRef.current) > 1.8 || (sought && seekDriftRef.current > 1.8);
+    if (jumpDetected) seekDriftRef.current = 0;
     lastElapsedRef.current = film;
     const story = evaluateCinematicStory(t);
     storyRef.current = story;
@@ -732,12 +804,23 @@ export const CinematicDirector: React.FC = () => {
 
     // 1. Always update smooth drone/crane/tracking camera
     const onTanker = tankerVisible(film);
-    const camPose = onTanker ? evaluateTankerCamera(film) : evaluateCinematicCamera(t);
+    const onService = serviceShotActive(film);
+    const camPose: { pos: [number, number, number]; target: [number, number, number]; fov?: number } = onTanker
+      ? evaluateTankerCamera(film)
+      : onService
+      ? evaluateServiceCamera(film)
+      : evaluateCinematicCamera(t);
     camera.position.set(...camPose.pos);
     camera.lookAt(...camPose.target);
+    setLens(camera, camPose.fov ?? NORMAL_FOV);
+    cinematicLook.look = evaluateLook(
+      t,
+      !onService ? null : film < CONVOY_END ? 'scouts' : film < RELIEF_CUT + RELIEF_L200 ? 'relief' : film < RELIEF_CUT + RELIEF_RENEWAL ? 'water' : 'renewal'
+    );
+    cinematicLook.active = true;
 
     // Helicopter shots: the operator keeps the aircraft in frame
-    if (t >= CUT_STATION && t < CUT_CREW && !onTanker) {
+    if (t >= CUT_STATION && t < CUT_CREW && !onTanker && !onService) {
       const [hx, hy, hz] = evaluateHelicopterPose(t).pos;
       if (t >= CUT_FIRE) {
         // Flies alongside, the bucket and the burning forest below in view
@@ -781,6 +864,7 @@ export const CinematicDirector: React.FC = () => {
 
     const stage = stageRef.current;
     if (!stage) {
+      holdCamera(camera, film, cinematicLook.look.hand);
       audioRef.current?.update(
         t,
         story,
@@ -788,7 +872,8 @@ export const CinematicDirector: React.FC = () => {
         heliPosRef.current,
         isMuted,
         volume,
-        cues
+        cues,
+        film
       );
       return;
     }
@@ -896,12 +981,17 @@ export const CinematicDirector: React.FC = () => {
     familyStageRef.current.update(t, family ?? null, suv ?? null, cues);
 
     // 7–9. Emergency Response Fleet, Helicopter & Firefighters (Wave 3)
-    // The helicopter flies home during the tanker's run, so it keeps film time
-    const heliPose = evaluateHelicopterPose(film);
+    // The helicopter flies home during the tanker's run, so it keeps its own time
+    const heliTime = filmToHeli(film);
+    const heliPose = evaluateHelicopterPose(heliTime);
     cues.heliRotorRPM = emergency && heliPose.visible ? heliPose.rotorRPMScale : 0;
 
     if (emergency) {
-      const { heli, truck1, truck2, firefighters, hoseMeshes } = emergency;
+      const { heli, truck1, truck2, firefighters, hoseMeshes, services } = emergency;
+      if (services) {
+        const speed = services.update(film, camera, terrainSegs);
+        if (!jumpDetected) cues.truckSpeedMps = speed;
+      }
       heli.root.visible = heliPose.visible;
       if (heliPose.visible) {
         const [hx, hy, hz] = heliPose.pos;
@@ -930,17 +1020,25 @@ export const CinematicDirector: React.FC = () => {
         }
 
         // Bucket on its long line: hangs along the line, whatever the helicopter's own tilt
-        const bucket = evaluateBucketPose(film);
-        bucketPosRef.current.set(...bucket.pos);
-        heli.root.updateMatrixWorld(true);
-        scratchDir1.set(...bucket.hook).sub(bucketPosRef.current);
-        const lineLen = scratchDir1.length();
-        heli.bucketRigGroup.position.copy(heli.root.worldToLocal(scratchDir2.copy(bucketPosRef.current)));
-        if (bucket.taut) scratchQuat.setFromUnitVectors(scratchUp, scratchDir1.divideScalar(lineLen));
-        else scratchQuat.identity();
-        heli.bucketRigGroup.quaternion.copy(heli.root.quaternion).invert().multiply(scratchQuat);
-        heli.bucketLine.visible = bucket.taut;
-        heli.bucketLine.scale.y = lineLen;
+        const bucket = evaluateBucketPose(heliTime);
+        heli.bucketRigGroup.visible = bucket !== null;
+        if (bucket) {
+          bucketPosRef.current.set(...bucket.pos);
+          heli.root.updateMatrixWorld(true);
+          heli.bucketRigGroup.position.copy(heli.root.worldToLocal(scratchDir2.copy(bucketPosRef.current)));
+          const hangs = bucket.line > 0.05;
+          if (hangs) scratchQuat.setFromUnitVectors(scratchUp, scratchDir1.set(...bucket.hook).sub(bucketPosRef.current).normalize());
+          else scratchQuat.identity();
+          heli.bucketRigGroup.quaternion.copy(heli.root.quaternion).invert().multiply(scratchQuat);
+          heli.bucketLine.visible = hangs;
+          // down to the folded bag at first, later the bridle takes over
+          const below = 0.45 * (1 - bucket.open);
+          heli.bucketLine.position.y = -below;
+          heli.bucketLine.scale.y = Math.max(0.01, bucket.line + below);
+          // a folded bag that fills out as soon as it is clear of the skids
+          const wide = lerp(0.26, 1, bucket.open);
+          heli.bucketBody?.scale.set(wide, lerp(0.34, 1, bucket.open), wide);
+        }
 
         // Dispatch 3 staggered live aerial drops aligned with visual cascade + nearest live fire cluster
         if (story.waterDropT > 0.01 && !jumpDetected) {
@@ -978,7 +1076,8 @@ export const CinematicDirector: React.FC = () => {
       }
 
       // Euro Fire Engine Convoy Driving, Cab Doors & Ground Crew Hose Deployment
-      const trucksVisible = t >= 144.0 && t < 194.0;
+      // The scouts' cars have the road to themselves first
+      const trucksVisible = film >= CONVOY_END;
       truck1.root.visible = trucksVisible;
       truck2.root.visible = trucksVisible;
 
@@ -1005,7 +1104,7 @@ export const CinematicDirector: React.FC = () => {
             if (d < 4.0) {
               truckRollAngleRef.current[idx] += d / r;
               if (idx === 0 && !jumpDetected) {
-                cues.truckSpeedMps = d / frameDt;
+                cues.truckSpeedMps = Math.max(cues.truckSpeedMps ?? 0, d / frameDt);
               }
             }
           } else {
@@ -1164,7 +1263,7 @@ export const CinematicDirector: React.FC = () => {
         animateHumanRig(
           ff,
           pose,
-          isFfMoving ? ffWalkRad : t + idx * 0.4,
+          isFfMoving ? ffWalkRad : film + idx * 0.4,
           0,
           ffGaitBlend,
           isFfMoving
@@ -1219,6 +1318,8 @@ export const CinematicDirector: React.FC = () => {
       }
     }
 
+    holdCamera(camera, film, cinematicLook.look.hand);
+
     // Synchronize environmental, vehicle, footstep, aviation, wildlife & fire audio with exact frame telemetry
     audioRef.current?.update(
       t,
@@ -1227,7 +1328,8 @@ export const CinematicDirector: React.FC = () => {
       heliPosRef.current,
       isMuted,
       volume,
-      cues
+      cues,
+      film
     );
   });
 
@@ -1236,6 +1338,8 @@ export const CinematicDirector: React.FC = () => {
   return (
     <group name="cinematic-intro-stage">
       <group ref={stageGroupRef} />
+      <CinemaLens />
+      {forestReady && <FirstSpark elapsedRef={storyTimeRef} />}
       {forestReady && (
         <CinematicEffects
           storyRef={storyRef}

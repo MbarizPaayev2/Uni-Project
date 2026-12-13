@@ -209,7 +209,7 @@ export const LandingSection: React.FC<LandingSectionProps> = ({
               Tədris Marşrutu
             </span>
             <p className="text-sm text-text-secondary">
-              5 elmi-praktiki bölmə · 3D mühit · Əməliyyat ssenarisi · 10 suallıq yoxlama
+              6 elmi-praktiki bölmə · 3D mühit · Əməliyyat ssenarisi · 10 suallıq yoxlama
             </p>
           </div>
           <div className="pt-4 border-t border-forest-700/40 flex items-center justify-between">

@@ -378,7 +378,7 @@ export const SmokeSystem: React.FC = () => {
       const curScale = p.startScale + (p.endScale - p.startScale) * Math.pow(life, 0.7);
       const fadeIn = Math.min(1, life / 0.14);
       const fadeOut = Math.max(0, 1 - Math.max(0, (life - 0.45) / 0.55));
-      const alpha = p.baseAlpha * fadeIn * Math.pow(fadeOut, 1.3);
+      const alpha = p.baseAlpha * fadeIn * Math.pow(fadeOut, 1.3) * (1 - 0.8 * cinematicSky.doused);
       if (alpha < 0.01) continue;
 
       posVec.set(p.x, p.y, p.z);

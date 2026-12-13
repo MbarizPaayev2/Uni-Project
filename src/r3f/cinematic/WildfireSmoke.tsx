@@ -166,6 +166,7 @@ export const WildfireSmoke: React.FC<WildfireSmokeProps> = ({ elapsedRef }) => {
       flames.geo.dispose();
       flames.mat.dispose();
       cinematicSky.fireGlow = 0;
+      cinematicSky.doused = 0;
     },
     [flames]
   );
@@ -179,7 +180,8 @@ export const WildfireSmoke: React.FC<WildfireSmokeProps> = ({ elapsedRef }) => {
     const dying = step(168, 184, t);
 
     // Sky
-    cinematicSky.fireGlow = level * (1 - 0.6 * dying);
+    cinematicSky.doused = step(176.4, 179.4, t);
+    cinematicSky.fireGlow = level * (1 - 0.6 * dying) * (1 - 0.75 * step(179, 190, t));
     const dx = COLUMNS[0].x - camera.position.x;
     const dz = COLUMNS[0].z - camera.position.z;
     const dl = Math.hypot(dx, dz) || 1;

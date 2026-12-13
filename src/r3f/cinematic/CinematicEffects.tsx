@@ -175,6 +175,7 @@ const WILDFIRE_CENTER_X = EMBER_LANDING_POS[0] + CINEMATIC_WIND.x * 15.0;
 const WILDFIRE_CENTER_Z = EMBER_LANDING_POS[2] + CINEMATIC_WIND.z * 15.0;
 
 const GRASS_FIRE_FLAMES = 72;
+const FIRST_FLAMES = 9; // at the ember itself, before there is a ring
 const HOSE_FLAMES = 13; // per hose target
 interface FireClusterNode {
   x: number;
@@ -595,7 +596,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
         const groundY = sampleTerrainHeight(wx, wz);
         const arc = Math.sin(ft * Math.PI) * 1.45;
         dummyPos.set(wx, groundY + 0.24 + arc, wz);
-        dummyScale.set(0.11, 0.085, 1);
+        dummyScale.set(0.16, 0.12, 1);
         dummyMat.compose(dummyPos, dummyQuat, dummyScale);
         he.setMatrixAt(0, dummyMat);
 
@@ -652,7 +653,9 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           const dirZ = Math.sin(ang);
           // downwind side of the ring runs ahead and burns harder
           const downwind = Math.max(0, dirX * windX + dirZ * windZ);
-          const rr = ringR * (0.86 + rb * 0.22 + downwind * 0.35);
+          // tongues and bays: grass never burns in a circle
+          const ragged = 0.2 * Math.sin(ang * 2 + 0.7) + 0.14 * Math.sin(ang * 5 + 2.1);
+          const rr = ringR * (0.72 + rb * 0.34 + ragged + downwind * 0.45);
           // clumpy flame front: slow noise along the perimeter + flicker
           const clump =
             0.5 + 0.5 * Math.sin(ang * 3.0 + waveT * 0.9 + 1.3) * Math.sin(ang * 5.0 - waveT * 0.6);
@@ -673,6 +676,21 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           dummyMat.compose(dummyPos, rotQuatScratch, dummyScale);
           gf.setMatrixAt(gCount++, dummyMat);
         }
+      }
+      // The first flame stands up where the ember lies
+      const first = Math.min(1, Math.max(0, (t - 101.9) / 2.6)) * (1 - Math.min(1, Math.max(0, (t - 106.2) / 2.2)));
+      for (let i = 0; story.emberLanded && first > 0.01 && i < FIRST_FLAMES; i++) {
+        const r = Math.sqrt(i / FIRST_FLAMES) * 0.34 * first;
+        const gx = EMBER_LANDING_POS[0] + Math.cos(i * 2.3999) * r;
+        const gz = EMBER_LANDING_POS[2] + Math.sin(i * 2.3999) * r;
+        const fh = (0.62 - r * 0.9) * first * (0.78 + 0.22 * Math.sin(waveT * (9 + i) + i * 2.1));
+        if (fh < 0.04) continue;
+        dummyPos.set(gx + CINEMATIC_WIND.x * fh * 0.14, sampleTerrainHeight(gx, gz) + fh * 0.45 + 0.06, gz + CINEMATIC_WIND.z * fh * 0.14);
+        rollQuat.setFromAxisAngle(rollAxis, Math.sin(waveT * 5 + i) * 0.16);
+        dummyScale.set(fh * 0.62, fh * 1.15, 1);
+        rotQuatScratch.copy(dummyQuat).multiply(rollQuat);
+        dummyMat.compose(dummyPos, rotQuatScratch, dummyScale);
+        gf.setMatrixAt(gCount++, dummyMat);
       }
       cinematicGroundBurn.grassFireRadius = burnedRadius;
       gf.count = gCount;
@@ -854,7 +872,9 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
           if (age <= 0 || age >= 2.2) continue;
 
           // Release position locked to helicopter Bambi valve at exact release timestamp (detached from later flight)
-          const [valveX, shackleY, valveZ] = evaluateBucketPose(releaseT).pos;
+          const released = evaluateBucketPose(releaseT);
+          if (!released) continue;
+          const [valveX, shackleY, valveZ] = released.pos;
           const valveY = shackleY - BUCKET_HEIGHT;
 
           const ang = (i * 2.3999) % (Math.PI * 2);
@@ -883,7 +903,9 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       if (drip > 0.01) {
         for (let i = 0; i < 46; i++) {
           const age = ((waveT * 1.25 + i * 0.618) % 1) * 0.95;
-          const [bx, by, bz] = evaluateBucketPose(t - age * 0.6).pos;
+          const was = evaluateBucketPose(t - age * 0.6);
+          if (!was) continue;
+          const [bx, by, bz] = was.pos;
           const ang = i * 2.3999;
           const r = 0.62 + age * 0.35;
           const wy = by - 1.5 - age * 1.6 - 4.9 * age * age;
@@ -1076,7 +1098,7 @@ export const CinematicEffects: React.FC<CinematicEffectsProps> = ({
       {/* Immediate dry-grass touchdown flames */}
       <instancedMesh
         ref={grassIgnitionFlamesRef}
-        args={[unitPlaneGeo, flameMat, GRASS_FIRE_FLAMES]}
+        args={[unitPlaneGeo, flameMat, GRASS_FIRE_FLAMES + FIRST_FLAMES]}
         frustumCulled={false}
       />
 

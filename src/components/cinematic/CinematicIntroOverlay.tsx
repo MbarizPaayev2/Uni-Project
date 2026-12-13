@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
+import { FilmScrubber } from '@/components/cinematic/FilmScrubber';
 import { FullscreenButton } from '@/components/ui/FullscreenButton';
 import {
   CINEMATIC_TOTAL_DURATION,
@@ -25,11 +26,17 @@ const SCENE_CHAPTERS: Record<
   8: { code: '08', labelAz: '', labelEn: 'THE LAST EMBER' },
 };
 
+const chapterAt = (filmSec: number) => {
+  const c = SCENE_CHAPTERS[evaluateCinematicStory(filmToStory(filmSec)).sceneNumber];
+  return c ? c.labelAz || 'Son' : '';
+};
+
 export const CinematicIntroOverlay: React.FC = () => {
   const status = useCinematicStore((s) => s.status);
   // PERF: elapsedSec changes every frame; quantize so this DOM overlay
   // re-renders ~15x/s instead of 60-144x/s.
   const elapsedSec = useCinematicStore((s) => Math.round(s.elapsedSec * 15) / 15);
+  const isBuffering = useCinematicStore((s) => s.isBuffering);
   const isMuted = useCinematicStore((s) => s.isMuted);
   const volume = useCinematicStore((s) => s.volume);
   const skipIntro = useCinematicStore((s) => s.skipIntro);
@@ -78,10 +85,6 @@ export const CinematicIntroOverlay: React.FC = () => {
   const activeCue = getActiveNarrationCue(elapsedSec);
   const showNarrationCaption = Boolean(activeCue) && story.fadeToBlackT < 0.72;
   const chapter = SCENE_CHAPTERS[story.sceneNumber];
-  const progressPct = Math.min(
-    100,
-    Math.max(0, (elapsedSec / CINEMATIC_TOTAL_DURATION) * 100)
-  );
 
   return (
     <div
@@ -92,10 +95,23 @@ export const CinematicIntroOverlay: React.FC = () => {
       {story.fadeToBlackT > 0.01 && (
         <div
           className="absolute inset-0 bg-black pointer-events-none transition-opacity duration-200"
-          style={{ opacity: story.fadeToBlackT * (1 - story.handoverFadeOut * 0.85) }}
+          style={{ opacity: story.fadeToBlackT * 0.6 * (1 - story.handoverFadeOut * 0.85) }}
           data-testid="cinematic-fade-curtain"
         />
       )}
+
+      {/* Widescreen frame, opening again when the film hands over to the site */}
+      {(['top', 'bottom'] as const).map((edge) => (
+        <div
+          key={edge}
+          aria-hidden
+          className={`absolute inset-x-0 ${edge === 'top' ? 'top-0 origin-top' : 'bottom-0 origin-bottom'} bg-black pointer-events-none`}
+          style={{
+            height: 'clamp(0px, calc((100vh - 100vw / 2.2) / 2), 10vh)',
+            transform: `scaleY(${Math.min(1, elapsedSec / 1.5) * (1 - story.handoverFadeOut)})`,
+          }}
+        />
+      ))}
 
       {/* Subtle cinema letterbox vignette */}
       <div
@@ -168,6 +184,17 @@ export const CinematicIntroOverlay: React.FC = () => {
           </div>
         )}
 
+        {forestPhase === 'ready' && isBuffering && (
+          <div
+            role="status"
+            data-testid="cinematic-buffering"
+            className="flex items-center gap-3 rounded-full border border-forest-600/70 bg-[rgba(10,26,13,0.88)] px-5 py-2.5 text-sm text-white"
+          >
+            <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-fire-400 animate-spin" />
+            Səhnə hazırlanır…
+          </div>
+        )}
+
         {forestPhase === 'ready' && story.titleOpacity > 0.02 && (
           <div
             style={{ opacity: story.titleOpacity }}
@@ -215,6 +242,9 @@ export const CinematicIntroOverlay: React.FC = () => {
               <p className="text-xs font-mono text-text-secondary">
                 Meşə yanğınlarının qarşısını alın. Təbiəti qoruyun. Həyatı qoruyun.
               </p>
+              <p className="text-[10px] font-mono text-text-muted pt-2">
+                Musiqi: Scott Buckley · scottbuckley.com.au · CC BY 4.0
+              </p>
             </div>
           </div>
         )}
@@ -247,7 +277,7 @@ export const CinematicIntroOverlay: React.FC = () => {
           </div>
         )}
 
-        <div className="px-4 sm:px-8 pb-4 pt-6 flex flex-wrap items-center justify-end gap-2.5 pointer-events-auto">
+        <div className="px-4 sm:px-8 pb-1 pt-6 flex flex-wrap items-center justify-end gap-2.5 pointer-events-auto">
           <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-mono bg-[rgba(10,26,13,0.75)] border border-forest-600/60 text-text-secondary backdrop-blur-sm">
             <span className="sr-only">Səs səviyyəsi</span>
             <span>Səs</span>
@@ -268,13 +298,17 @@ export const CinematicIntroOverlay: React.FC = () => {
             type="button"
             onClick={toggleMute}
             data-testid="cinematic-mute-btn"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono bg-[rgba(10,26,13,0.75)] hover:bg-[rgba(15,38,19,0.92)] border border-forest-600/60 text-text-secondary hover:text-text-primary backdrop-blur-sm transition-colors"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-mono border backdrop-blur-sm transition-colors ${
+              isMuted
+                ? 'bg-fire-600 hover:bg-fire-500 border-fire-400 text-white shadow-[0_0_18px_rgba(232,93,4,0.55)]'
+                : 'bg-[rgba(10,26,13,0.75)] hover:bg-[rgba(15,38,19,0.92)] border-forest-600/60 text-text-secondary hover:text-text-primary'
+            }`}
             aria-label={isMuted ? 'Səsi aç' : 'Səsi bağla'}
           >
             {isMuted ? (
               <>
-                <span className="w-2 h-2 rounded-full bg-text-muted" />
-                Səsi Aç
+                <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                Musiqi və Səsi Aç
               </>
             ) : (
               <>
@@ -295,12 +329,7 @@ export const CinematicIntroOverlay: React.FC = () => {
           </button>
         </div>
 
-        <div className="w-full h-0.5 bg-forest-950/80">
-          <div
-            className="h-full bg-fire-500 transition-[width] duration-150 ease-linear"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
+        <FilmScrubber elapsedSec={elapsedSec} chapterAt={chapterAt} />
       </div>
     </div>
   );

@@ -12,6 +12,7 @@ import {
   DoubleSide,
   Group,
   InstancedMesh,
+  type Material,
   Mesh,
   MeshDepthMaterial,
   Object3D,
@@ -25,6 +26,25 @@ import {
 function nextFrameYield(): Promise<void> {
   if (typeof requestAnimationFrame === 'undefined') return Promise.resolve();
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+const COMPILE_PATIENCE_MS = 12000;
+
+/**
+ * Same as `gl.compileAsync`, except that it always comes back. three.js waits
+ * forever when a material is disposed while it is still compiling, and then
+ * everything queued behind it (cars, helicopter, crew) would never appear.
+ */
+async function compilePrograms(gl: WebGLRenderer, object: Object3D, camera: Camera, scene: Scene): Promise<void> {
+  const waiting = new Set(gl.compile(object, camera, scene) as unknown as Set<Material>);
+  const giveUp = performance.now() + COMPILE_PATIENCE_MS;
+  while (waiting.size > 0 && performance.now() < giveUp) {
+    waiting.forEach((material) => {
+      const program = gl.properties.get(material).currentProgram as { isReady(): boolean } | undefined;
+      if (!program || program.isReady()) waiting.delete(material);
+    });
+    if (waiting.size > 0) await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /**
@@ -48,9 +68,9 @@ export async function compileObjectAsync(
     // covered by compileAsync: warm them through depth-material proxies so the
     // first shadow render of a newly revealed model never links a program.
     const proxies = buildShadowDepthProxies(object);
-    await gl.compileAsync(object, camera, scene);
+    await compilePrograms(gl, object, camera, scene);
     if (proxies) {
-      await gl.compileAsync(proxies, camera, scene);
+      await compilePrograms(gl, proxies, camera, scene);
       proxies.clear();
     }
     // Textures are uploaded lazily on first draw (texImage2D blocks the main
