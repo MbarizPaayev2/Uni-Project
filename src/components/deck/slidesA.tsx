@@ -1,74 +1,34 @@
 'use client';
 
-// Slides 1-11: what burns, why it burns, how it travels.
+// Slides 1-13: the scale of it, who starts it, why it burns.
 
 import React from 'react';
-import { ForestStratumDiagram } from '@/components/sections/ForestStratumDiagram';
-import { SlopeFireDiagram } from '@/components/sections/SlopeFireDiagram';
-import { A, Clip, Figure, Hot, Lead, P, Photo, Title, type Slide } from './deckKit';
+import { Big, Clip, DISPLAY, FireType, Hot, Ink, P, Photo, Shade, Text, Title, type Slide } from './deckKit';
 
-const CC = 'Wikimedia Commons';
+const BIGGEST = [
+  { km: 654, name: 'Arganil, Portuqaliya', clip: 'h_front', pos: '40% center' },
+  { km: 401, name: 'Molesuelas, İspaniya', clip: 'h_embers', pos: '45% center' },
+  { km: 114, name: 'Ribot, Fransa', clip: 'h_column', pos: '52% center' },
+  { km: 37, name: 'Şabran', clip: 'h_crown', pos: '54% 70%' },
+  { km: 0.14, name: 'Laçın', clip: '', pos: '' },
+];
+const R0 = 262 / Math.sqrt(654); // circle area follows burned area
 
 export const SLIDES_A: Slide[] = [
   {
     id: 'title',
-    tone: 'night',
-    photo: 'Video: NASA Scientific Visualization Studio',
-    el: (
-      <div className="absolute inset-0 grid grid-cols-[740px_1fr]">
-        <div className="flex flex-col justify-between pl-[80px] pr-[40px] pt-[84px] pb-[96px]">
-          <h1 className="text-[96px] font-bold leading-[1] tracking-tight">
-            Meşə Yanğınları
-            <br />
-            <Hot>ilə Mübarizə</Hot>
-          </h1>
-          <div>
-            <Lead className="max-w-[560px]">
-              Yanğın necə başlayır, necə yayılır, onu kim dayandırır və meşə sonra necə qayıdır.
-            </Lead>
-            <div className="mt-12 flex gap-16 border-t border-[color:var(--line)] pt-7 text-[25px] font-semibold leading-[1.45]">
-              <div>
-                Xıdırov İdris
-                <br />
-                Paşayev Mübariz
-              </div>
-              <div>Mülki müdafiə</div>
-            </div>
-          </div>
-        </div>
-        <Clip name="v_night" alt="Gecə vaxtı yanan şam meşəsi" />
-      </div>
-    ),
-  },
-
-  {
-    id: 'plan',
     tone: 'coal',
-    photo: `Fotolar: ${CC}; sdnx.gov.az`,
     el: (
-      <div className="absolute inset-0 flex flex-col">
-        <div className="grid h-[550px] shrink-0 grid-cols-5 grid-rows-1 gap-[6px]">
-          <Photo src={`${P}hirkan.jpg`} alt="Hirkan meşəsində çay" />
-          <Photo src={`${P}pioneer.jpg`} alt="Meşənin üstündə nəhəng alov" pos="85% center" />
-          <Photo src={`${P}bucket.jpg`} alt="Helikopter su boşaldır" pos="center 30%" />
-          <Photo src={`${P}crew.jpg`} alt="Yanğınsöndürənlər" />
-          <Photo src={`${A}stream.jpg`} alt="Mütəxəssis çaydan su nümunəsi götürür" pos="40% center" />
-        </div>
-        <div className="flex flex-1 flex-col px-[80px] pt-[44px]">
-          <Title>Beş sualın cavabı</Title>
-          <div className="mt-8 grid grid-cols-5 gap-8">
-            {[
-              ['Nəyi itiririk?', 'Dünyada və Azərbaycanda meşə və rəqəmlər'],
-              ['Niyə yanır?', 'Səbəblər, yanma elmi və yayılma'],
-              ['Kim söndürür?', 'Aşkarlama, komanda zənciri, texnika'],
-              ['Biz nə edək?', 'Düzgün davranış və evakuasiya çantası'],
-              ['Sonra nə olur?', 'Kül, çay, su nəzarəti və bərpa'],
-            ].map(([t, d]) => (
-              <div key={t}>
-                <div className="text-[28px] font-bold leading-tight">{t}</div>
-                <div className="mt-2 text-[21px] leading-[1.4] text-[color:var(--soft)]">{d}</div>
-              </div>
-            ))}
+      <div className="absolute inset-0">
+        <h1 className="sr-only">Meşə yanğınları ilə mübarizə</h1>
+        <Clip name="h_title" alt="Meşə yanğınları: yazı yanan dağ meşəsinin arxasında dayanır" />
+        <Shade css="linear-gradient(0deg, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.5) 20%, rgba(0,0,0,0) 40%)" />
+        <div className="absolute inset-x-[66px] bottom-[58px] flex items-end justify-between">
+          <Title size={124}>ilə mübarizə</Title>
+          <div className="pb-3 text-right text-[32px] font-semibold leading-[1.35]">
+            Xıdırov İdris
+            <br />
+            Paşayev Mübariz
           </div>
         </div>
       </div>
@@ -76,264 +36,210 @@ export const SLIDES_A: Slide[] = [
   },
 
   {
-    id: 'what',
-    tone: 'ember',
-    source: 'Mülki müdafiə mühazirələri',
-    photo: `Foto: Pioneer yanğını, USDA / ${CC}`,
+    id: 'lacin',
+    tone: 'coal',
     el: (
-      <div className="absolute inset-0 grid grid-cols-[800px_1fr]">
-        <Photo src={`${P}pioneer.jpg`} alt="Ağacların üstündən qalxan alov divarı" pos="75% center" />
-        <div className="flex flex-col justify-center px-[70px] pb-[50px]">
-          <Title>
-            Meşə yanğını <Hot>nəzarətsiz</Hot> yayılan yanğındır
+      <div className="absolute inset-0">
+        <div className="absolute inset-y-0 left-[-150px] right-0">
+          <Clip name="h_campfire" alt="Gecə yanan ocaq" pos="30% center" />
+        </div>
+        <Shade css="linear-gradient(90deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0) 22%, rgba(0,0,0,0.55) 40%, rgba(0,0,0,0.9) 62%, #000 100%)" />
+        <div className="absolute left-[690px] right-[60px] top-[56px]">
+          <Text size={30}>
+            <Ink>Laçın, iyul 2025.</Ink> Kiçik bir ehtiyatsızlıq.
+          </Text>
+          <div className="mt-7 flex items-baseline gap-7">
+            <Big size={120} color="var(--ink)">3</Big>
+            <Title size={70}>nəfər</Title>
+          </div>
+          <div className="mt-2 flex items-baseline gap-7">
+            <Big size={200} color="#ffc46b">1</Big>
+            <Title size={100}>ocaq yandırdı</Title>
+          </div>
+          <div className="mt-1 flex items-baseline gap-8">
+            <Big size={330}>14</Big>
+            <Title size={106} className="whitespace-nowrap">hektar yandı</Title>
+          </div>
+          <Text size={30} className="mt-5">
+            Bu, 20 futbol meydançası boydadır. Alovu FHN söndürdü, üç nəfər saxlanıldı. <Ink>Yanğınların çoxu belə başlayır.</Ink>
+          </Text>
+        </div>
+      </div>
+    ),
+  },
+
+  {
+    id: 'globe',
+    tone: 'coal',
+    el: (
+      <div className="absolute inset-0">
+        <Clip name="g_globe" alt="Fırlanan Yer kürəsi, son yeddi günün yanğın nöqtələri üzərində parlayır" />
+        <Shade css="linear-gradient(90deg, rgba(0,0,0,0.75) 0%, rgba(0,0,0,0.35) 38%, rgba(0,0,0,0) 52%)" />
+        <div className="absolute left-[70px] top-[84px] w-[640px]">
+          <Title size={128}>
+            Yer bu həftə
+            <br />
+            <Hot>belə yanır</Hot>
           </Title>
-          <Lead className="mt-8">
-            Meşə, kol və ot sahəsini bürüyür. Ocaqdan fərqi budur: öz yolunu özü seçir və onu bir nəfər söndürə bilmir.
-          </Lead>
-          <div className="mt-10">
-            <Figure v="Torpaq" width={160} size={36}>qoruyucu qatını itirir və suyu saxlaya bilmir.</Figure>
-            <Figure v="Hava" width={160} size={36}>tüstü yüzlərlə kilometr gedir, nəfəs yollarına ziyan vurur.</Figure>
-            <Figure v="Canlılar" width={160} size={36}>heyvanlar yuvasını, insanlar evini itirir.</Figure>
-          </div>
+          <Text size={29} className="mt-8 w-[540px]">
+            Bu, çəkilmiş şəkil deyil, <Ink>real məlumatdır</Ink>. Hər parlaq nöqtə NASA peykinin 7–14 dekabr 2026-cı ildə gördüyü
+            alovdur.
+          </Text>
+        </div>
+        <div className="absolute bottom-[58px] left-[70px] w-[560px]">
+          <Big size={170}>346 740</Big>
+          <Text size={28} className="mt-4">
+            isti nöqtə, cəmi bir peykdən, cəmi yeddi gündə. Meşə də var, otlaq və tarla da.
+          </Text>
         </div>
       </div>
     ),
   },
 
   {
-    id: 'world',
-    tone: 'night',
-    source: 'FAO FRA 2025; EC JRC / EFFIS, 31.03.2026; UNEP, 2022',
-    photo: 'Video: NASA SVS',
+    id: 'paradox',
+    tone: 'sky',
     el: (
-      <div className="absolute inset-0 grid grid-cols-[1fr_560px]">
-        <div className="flex flex-col pl-[80px] pr-[56px] pt-[68px] pb-[84px]">
-          <Title>Meşələr daha güclü yanır</Title>
-          <div className="mt-9 grid grid-cols-2 gap-12">
-            <div>
-              <div className="text-[76px] font-bold leading-none tracking-tight text-[color:var(--accent)]">127 mln ha</div>
-              <p className="mt-4 text-[23px] leading-[1.45] text-[color:var(--soft)]">
-                meşə hər il yanğından təsirlənir. Bu, Azərbaycanın ərazisindən təxminən 15 dəfə böyükdür.
-              </p>
-            </div>
-            <div>
-              <div className="text-[76px] font-bold leading-none tracking-tight text-[color:var(--accent)]">1,08 mln ha</div>
-              <p className="mt-4 text-[23px] leading-[1.45] text-[color:var(--soft)]">
-                2025-ci ildə Avropa İttifaqında yanıb. 2006-cı ildən aparılan ölçmələrdə rekorddur.
-              </p>
-            </div>
-          </div>
-          <div className="mt-auto">
-            <div className="text-[26px] font-semibold">Ekstremal yanğınların sayı nə qədər arta bilər?</div>
-            <div className="mt-5 flex items-end gap-10">
-              {[
-                ['2030', 14],
-                ['2050', 30],
-                ['2100', 50],
-              ].map(([y, v]) => (
-                <div key={y} className="flex w-[180px] flex-col">
-                  <div className="text-[40px] font-bold leading-none">+{v}%</div>
-                  <div
-                    className="mt-3 bg-gradient-to-t from-[#9d0208] via-[#e85d04] to-[#faa307]"
-                    style={{ height: Number(v) * 3.2 }}
-                  />
-                  <div className="mt-2 text-[23px] text-[color:var(--soft)]">{y}</div>
-                </div>
-              ))}
-              <p className="flex-1 pb-9 text-[21px] leading-[1.45] text-[color:var(--soft)]">
-                BMT-nin yuxarı həddə proqnozu. Səbəb iqlimin və torpaqdan istifadənin dəyişməsidir.
-              </p>
-            </div>
-          </div>
+      <div className="absolute inset-0">
+        <Clip name="h_canada" alt="Kanada yanğınlarının tüstüsü kosmosdan" pos="center 30%" />
+        <Shade css="linear-gradient(100deg, rgba(3,16,25,0.94) 0%, rgba(3,16,25,0.72) 46%, rgba(3,16,25,0.25) 78%, rgba(3,16,25,0.55) 100%)" />
+        <Title size={112} className="absolute left-[70px] top-[60px]">
+          Yanğın azalır, amma <Hot>ağırlaşır</Hot>
+        </Title>
+        <div className="absolute left-[70px] top-[250px] w-[640px]">
+          <Big size={280} color="var(--ink)">−18%</Big>
+          <Text size={30} className="mt-5">
+            2025-ci il mövsümündə dünyada yanan sahə adi ildən bu qədər <Ink>az</Ink> olub.
+          </Text>
         </div>
-        <Clip name="v_blaze" alt="Ağacların üstündə nəhəng alov divarı" pos="22% center" />
+        <div className="absolute left-[800px] right-[50px] top-[400px]">
+          <Big size={178}>19 629 km²</Big>
+          <Text size={30} className="mt-5">
+            Avropa İttifaqında isə <Ink>rekord</Ink> qırılıb. Azərbaycanın təxminən dörddə biri qədər yer yanıb.
+          </Text>
+        </div>
+        <Text size={30} className="absolute bottom-[58px] left-[70px] w-[1300px]">
+          <Ink>Niyə?</Ink> Quraqlıq və isti külək eyni vaxta düşəndə bir qığılcım bütöv vadini yandırır.
+        </Text>
+      </div>
+    ),
+  },
+
+  {
+    id: 'scale',
+    tone: 'coal',
+    el: (
+      <div className="absolute inset-0 bg-black">
+        <Title size={104} className="absolute left-[70px] top-[52px]">
+          Beş yanğın, <Hot>eyni miqyasda</Hot>
+        </Title>
+        <div className="absolute inset-x-[58px] bottom-[58px] flex items-end justify-between">
+          {BIGGEST.map((f) => {
+            const r = Math.sqrt(f.km) * R0;
+            return (
+              <div key={f.name} className="flex flex-col items-center">
+                {r < 120 && <Big size={f.km < 1 ? 64 : 84} className="mb-5">{String(f.km).replace('.', ',')}</Big>}
+                <div
+                  className="relative overflow-hidden rounded-full bg-[#ff8a34] shadow-[0_0_70px_rgba(255,110,30,0.45)]"
+                  style={{ width: r * 2, height: r * 2 }}
+                >
+                  {f.clip && <Clip name={f.clip} alt="" pos={f.pos} filter="brightness(1.25) saturate(1.25)" />}
+                  {r >= 120 && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+                      <Big size={r * 0.72} color="#fff">{f.km}</Big>
+                    </div>
+                  )}
+                </div>
+                <div className="mt-6 whitespace-nowrap text-[26px] font-semibold">{f.name}</div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="absolute right-[60px] top-[190px] w-[440px] text-right">
+          <Text size={28}>
+            Rəqəmlər yanan sahədir, km². Fransada alov <Ink>8 saatdan az vaxtda</Ink> hər iki saniyədə bir futbol meydançası
+            udurdu.
+          </Text>
+        </div>
       </div>
     ),
   },
 
   {
     id: 'azerbaijan',
-    tone: 'sand',
-    source: 'AZƏRTAC; ETSN (APA, 2022; Bakı Vaxtı, 18.08.2025)',
-    photo: 'Fotolar: Vaflilit (Hirkan), Havin_HP (Qəbələ), CC BY-SA 4.0',
+    tone: 'sky',
     el: (
-      <div className="absolute inset-0 grid grid-cols-[640px_1fr]">
-        <div className="grid min-h-0 grid-rows-[1.35fr_1fr] gap-[6px]">
-          <div className="min-h-0">
-            <Photo src={`${P}hirkan.jpg`} alt="Hirkan Milli Parkında çay və yaşıl meşə" />
-          </div>
-          <div className="min-h-0">
-            <Photo src={`${P}gabala.jpg`} alt="Qəbələdə qarlı dağ meşəsi" />
-          </div>
+      <div
+        className="absolute inset-0"
+        style={{ background: 'radial-gradient(1000px 760px at 64% 50%, #1c5f7e 0%, #0b2f45 45%, #031019 100%)' }}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={`${P}az.webp`}
+          alt="Azərbaycanın peykdən görünüşü"
+          className="absolute left-[530px] top-[24px] w-[1060px] drop-shadow-[0_30px_40px_rgba(0,0,0,0.65)]"
+        />
+        <div className="absolute left-[70px] top-[60px] w-[560px]">
+          <Title size={100}>
+            Yaşıl olan yer
+            <br />
+            <Hot>çox azdır</Hot>
+          </Title>
         </div>
-        <div className="flex flex-col pl-[64px] pr-[80px] pt-[60px] pb-[72px]">
-          <Title size={54}>Meşəmiz azdır, ona görə hər hektar vacibdir</Title>
-          <div className="mt-7 flex items-center gap-8">
-            <span className="text-[100px] font-bold leading-none tracking-tight text-[color:var(--accent)]">11,8%</span>
-            <span className="text-[24px] leading-[1.35] text-[color:var(--soft)]">
-              ölkə ərazisi meşədir,
-              <br />
-              bu, 1 milyon 21 min hektardır
-            </span>
-          </div>
-          <div className="mt-9">
-            <div className="text-[24px] font-semibold">Meşələr harada yerləşir? <span className="font-normal text-[color:var(--soft)]">Aran yerlərində cəmi 2%</span></div>
-            <div className="mt-3 flex h-[62px] text-[25px] font-bold text-white">
-              <div className="flex items-center bg-[#1f5a3c] pl-4" style={{ width: '49%' }}>49%</div>
-              <div className="flex items-center bg-[#3a7346] pl-4" style={{ width: '34%' }}>34%</div>
-              <div className="flex items-center bg-[#a8500f] pl-4" style={{ width: '15%' }}>15%</div>
-              <div className="bg-[#5d4a38]" style={{ width: '2%' }} />
-            </div>
-            <div className="mt-2 flex text-[21px] text-[color:var(--soft)]">
-              <div style={{ width: '49%' }}>Böyük Qafqaz</div>
-              <div style={{ width: '34%' }}>Kiçik Qafqaz</div>
-              <div style={{ width: '17%' }}>Talış</div>
-            </div>
-          </div>
-          <div className="mt-auto">
-            <Figure v="176" width={150}>
-              meşə yanğını 2017–2022-ci illərdə olub, təxminən 2200 hektar sahəni əhatə edib.
-            </Figure>
-            <Figure v="20" width={150}>
-              yanğın 2025-ci ilin avqustuna qədər meşə fondunda qeydə alınıb, 13,11 hektar zərər görüb.
-            </Figure>
-          </div>
+        <div className="absolute bottom-[58px] left-[70px] w-[470px]">
+          <Big size={196} color="#b9ef6a">11,8%</Big>
+          <Text size={29} className="mt-5">
+            Azərbaycan ərazisinin bu qədəri meşədir. Təxminən 1 milyon hektar. <Ink>Hər hektar sayılır.</Ink>
+          </Text>
         </div>
+        {(
+          [
+            ['Böyük Qafqaz', '49%', 1150, 52],
+            ['Kiçik Qafqaz', '34%', 730, 380],
+            ['Talış', '15%', 1300, 736],
+            ['Aran', '2%', 1085, 430],
+          ] as const
+        ).map(([n, v, x, y]) => (
+          <div key={n} className="absolute [text-shadow:0_2px_14px_rgba(0,0,0,0.95),0_0_4px_rgba(0,0,0,0.9)]" style={{ left: x, top: y }}>
+            <Big size={88} color="#fff">{v}</Big>
+            <div className="mt-2 text-[27px] font-semibold">{n}</div>
+          </div>
+        ))}
       </div>
     ),
   },
 
   {
-    id: 'causes',
-    tone: 'coal',
-    source: 'Mülki müdafiə mühazirələri; ETSN, 2025',
-    photo: 'Fotolar: Mehdi (CC BY-SA 3.0), U.S. Forest Service, Hallie Larsen / NPS',
+    id: 'sabran',
+    tone: 'sky',
     el: (
-      <div className="absolute inset-0 grid grid-cols-[540px_1fr]">
-        <div className="flex flex-col justify-between pl-[80px] pr-[40px] pt-[72px] pb-[96px]">
-          <Title size={58}>Yanğını adətən insan başladır</Title>
-          <div>
-            <div className="whitespace-nowrap text-[92px] font-bold leading-none tracking-tight text-[color:var(--accent)]">
-              80–95%
-            </div>
-            <Lead className="mt-5">
-              yanğın insan səhvindən yaranır. Deməli, ən güclü söndürmə vasitəsi ehtiyatdır.
-            </Lead>
-          </div>
+      <div className="absolute inset-0">
+        <Clip name="g_sabran" alt="Şabran dağlarının relyefi, 2022-ci ildə yanan sahə narıncı parlayır" />
+        <Shade css="linear-gradient(180deg, rgba(3,12,18,0.82) 0%, rgba(3,12,18,0.35) 30%, rgba(3,12,18,0) 45%), linear-gradient(270deg, rgba(3,12,18,0.72) 0%, rgba(3,12,18,0) 42%)" />
+        <Title size={116} className="absolute left-[70px] top-[52px]">
+          Şabranın <Hot>yanıq izi</Hot>
+        </Title>
+        <Text size={28} className="absolute left-[70px] top-[184px] w-[620px]">
+          Avqust 2022. Dağlar və sahə peyk məlumatından qurulub: <Ink>narıncı yer yanan yerdir.</Ink>
+        </Text>
+        <div className="absolute right-[70px] top-[60px] text-right">
+          <Big size={190}>3711 ha</Big>
+          <Text size={28} className="mt-4">
+            Şabranda yandı. Bütün ölkədə: <Ink>5311 hektar.</Ink>
+          </Text>
         </div>
-        <div className="grid min-h-0 grid-rows-[440px_1fr] gap-[6px]">
-          <div className="grid min-h-0 grid-cols-[1fr_360px]">
-            <Photo src={`${P}campfire.jpg`} alt="Torpaqda yanan ocaq" />
-            <div className="flex flex-col justify-center pl-8 pr-[60px]">
-              <div className="text-[32px] font-bold">Ocaq</div>
-              <p className="mt-2 text-[23px] leading-[1.45] text-[color:var(--soft)]">
-                Sönmüş görünən köz saatlarla qaynar qalır. Külək onu oyadır.
-              </p>
-            </div>
-          </div>
-          <div className="grid min-h-0 grid-cols-2 gap-[6px]">
-            <div className="flex min-h-0 flex-col">
-              <div className="h-[295px]">
-                <Photo src={`${P}lfire.jpg`} alt="Meşə cığırının yanında yanan quru budaqlar" pos="20% 75%" />
+        <div className="absolute bottom-[54px] right-[70px] flex gap-7">
+          {(
+            [
+              ['shabran_before', '17 iyul'],
+              ['shabran_after', '31 avqust'],
+            ] as const
+          ).map(([f, t]) => (
+            <div key={f} className="text-center">
+              <div className="h-[216px] w-[216px] overflow-hidden rounded-full border-[4px] border-white/85">
+                <Photo src={`${P}${f}.jpg`} alt={`Şabran peykdən, ${t} 2022`} pos="62% center" />
               </div>
-              <p className="pt-4 pr-8 text-[23px] leading-[1.4] text-[color:var(--soft)]">
-                <b className="text-[color:var(--ink)]">Ot və zibil yandırmaq.</b> Alov bir neçə dəqiqəyə meşəyə keçir.
-              </p>
-            </div>
-            <div className="flex min-h-0 flex-col">
-              <div className="h-[295px]">
-                <Photo src={`${P}lightning.jpg`} alt="Quru çöldə ildırım" pos="60% 40%" />
-              </div>
-              <p className="pt-4 pr-8 text-[23px] leading-[1.4] text-[color:var(--soft)]">
-                <b className="text-[color:var(--ink)]">İldırım.</b> Əsas təbii səbəbdir, çox vaxt adamsız yerdə başlayır.
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    ),
-  },
-
-  {
-    id: 'science',
-    tone: 'night',
-    source: 'Mülki müdafiə mühazirələri; NWCG. Temperaturlar təxminidir',
-    photo: 'Video: NASA SVS',
-    el: (
-      <div className="absolute inset-0 px-[80px] pt-[64px]">
-        <div className="grid grid-cols-[1fr_640px] gap-14">
-          <div className="flex flex-col justify-between">
-            <Title>Odun özü yanmır, ondan çıxan qaz yanır</Title>
-            <Lead>
-              Yanğına üç şey lazımdır: <b className="text-[color:var(--ink)]">istilik, yanacaq və oksigen</b>. Su istiliyi
-              alır, təmizlənmiş zolaq yanacağı kəsir, torpaq atmaq oksigeni bağlayır.
-            </Lead>
-          </div>
-          <div className="h-[410px]">
-            <Clip name="v_surface" alt="Meşə döşəməsində yanan budaqlar" />
-          </div>
-        </div>
-        <div className="mt-[60px]">
-          <div className="h-[26px] bg-gradient-to-r from-[#3b6f8f] via-[#faa307] to-[#b0140a]" />
-          <div className="grid grid-cols-4 gap-10 pt-6">
-            {[
-              ['100 °C', 'Quruyur', 'Budaqdakı su buxarlanır. Nəm meşə buna görə çətin yanır.'],
-              ['200–300 °C', 'Qaz buraxır', 'Odun parçalanır, yanar qaz çıxır. Buna piroliz deyilir.'],
-              ['300 °C-dən sonra', 'Alışır', 'Qaz havadakı oksigenlə qarışıb alov verir.'],
-              ['800–1000 °C', 'Yayılır', 'Alov qonşu ağacları qızdırır və dövr yenidən başlayır.'],
-            ].map(([t, n, d]) => (
-              <div key={n}>
-                <div className="text-[25px] font-semibold text-[color:var(--accent)]">{t}</div>
-                <div className="mt-1 text-[36px] font-bold leading-tight">{n}</div>
-                <p className="mt-2 text-[22px] leading-[1.45] text-[color:var(--soft)]">{d}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    ),
-  },
-
-  {
-    id: 'types',
-    tone: 'coal',
-    source: 'Mülki müdafiə mühazirələri; NWCG',
-    photo: `Fotolar: ${CC}`,
-    el: (
-      <div className="absolute inset-0 flex flex-col">
-        <div className="px-[80px] pt-[56px]">
-          <Title>Yanğının üç mərtəbəsi</Title>
-        </div>
-        <div className="mt-8 grid flex-1 grid-cols-[1fr_1.15fr_1.35fr] gap-[6px]">
-          {[
-            {
-              m: <Photo src={`${P}peat.jpg`} alt="Torf sahəsindən çıxan tüstü" />,
-              t: 'Yer altı',
-              d: 'Torf və köklər alovsuz közərir. Həftələrlə, hətta qış boyu davam edə bilər.',
-              s: 'ən gizli',
-            },
-            {
-              m: <Photo src={`${P}surface.jpg`} alt="Yerdə yanan xəzəl və ot" />,
-              t: 'Yer üstü',
-              d: 'Xəzəl, ot və kol yanır. Yanğınların çoxu belə başlayır, söndürmək hələ asandır.',
-              s: 'ən çox rast gəlinən',
-            },
-            {
-              m: <Photo src={`${P}crown.jpg`} alt="Ağacların başını bürüyən alov" pos="right bottom" />,
-              t: 'Tac yanğını',
-              d: 'Alov ağacdan ağaca başların üstü ilə keçir. Qabağına çıxmaq olmaz, yalnız yandan və havadan söndürülür.',
-              s: 'ən sürətli',
-            },
-          ].map((x) => (
-            <div key={x.t} className="flex flex-col">
-              <div className="h-[480px]">{x.m}</div>
-              <div className="px-[32px] pt-6">
-                <div className="flex items-baseline justify-between gap-4">
-                  <span className="text-[36px] font-bold">{x.t}</span>
-                  <span className="text-[22px] font-semibold text-[color:var(--accent)]">{x.s}</span>
-                </div>
-                <p className="mt-2 text-[22px] leading-[1.45] text-[color:var(--soft)]">{x.d}</p>
-              </div>
+              <div className="mt-3 text-[25px] font-semibold">{t}</div>
             </div>
           ))}
         </div>
@@ -342,115 +248,278 @@ export const SLIDES_A: Slide[] = [
   },
 
   {
-    id: 'peat',
-    tone: 'moss',
-    source: 'Mülki müdafiə mühazirələri',
-    photo: `Foto: ${CC}`,
+    id: 'people',
+    tone: 'coal',
     el: (
-      <div className="absolute inset-0 grid grid-cols-[1fr_590px] gap-14 px-[80px] pt-[64px] pb-[76px]">
-        <div className="flex min-h-0 flex-col">
-          <Title>Torf yanğını: alov yoxdur, təhlükə var</Title>
-          <div className="mt-8 min-h-0 flex-1">
-            <Photo src={`${P}peat.jpg`} alt="Alov görünmür, torpaqdan tüstü çıxır" pos="center 65%" />
-          </div>
-          <div className="mt-[6px] bg-[#0b1e13]">
-            <ForestStratumDiagram selected="ground" label="Torpaq altı yanğını: közərən köklər" />
-          </div>
+      <div className="absolute inset-0 bg-black">
+        <FireType size={590} width={1010} height={490} className="absolute left-[56px] top-[20px]">
+          96%
+        </FireType>
+        <div className="absolute left-[1110px] right-[50px] top-[90px]">
+          <Title size={100}>
+            Onu insan
+            <br />
+            başladır
+          </Title>
+          <Text size={29} className="mt-6">
+            Avropa İttifaqında yanğınların 96%-ə qədəri insan əlindən çıxır. İldırımın payı çox azdır.
+          </Text>
         </div>
-        <div className="flex flex-col justify-between">
-          <Lead>
-            Torf çürümüş bitkilərdən yaranan yanar torpaqdır. O, yerin altında gizli közərir və uzaqda yenidən üzə çıxır. Yer
-            içəridən boşalır, insan və texnika çökə bilər.
-          </Lead>
-          <div>
-            <Figure v="50–60%" width={220} size={48}>torfun tərkibində karbon payı. Dünyada təxminən 500 mlrd ton torf var.</Figure>
-            <Figure v="52–54 °C" width={220} size={48}>yayda torf səthinin istiliyi. 50 °C-dən sonra öz-özünə alışa bilər.</Figure>
-            <Figure v="0,7–1 m" width={220} size={48}>dərinlikdə qanov qazılır ki, köz yerin altı ilə keçməsin.</Figure>
-          </div>
+        <svg viewBox="0 0 1480 150" className="absolute left-[60px] top-[530px] w-[1480px]" role="img" aria-label="Yüz kibritdən doxsan altısı yanır">
+          <defs>
+            <radialGradient id="mg">
+              <stop offset="0" stopColor="#ff8a2a" stopOpacity="0.55" />
+              <stop offset="1" stopColor="#ff8a2a" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          {Array.from({ length: 100 }, (_, i) => {
+            const lit = i < 96;
+            const h = (i * 37) % 9;
+            return (
+              <g key={i} transform={`translate(${i * 14.8 + 7} ${h})`}>
+                <rect x={-2} y={42} width={4} height={96 - h} fill={lit ? '#9a7442' : '#8fb4c2'} />
+                {lit ? (
+                  <>
+                    <circle cx={0} cy={28} r={26} fill="url(#mg)" />
+                    <path d="M0 2 C6 17 7 27 5.4 34 C4 42 -4 42 -5.4 34 C-7 27 -4 18 0 2Z" fill="#ff5a12" />
+                    <path d="M0 19 C4 27 4 32 2.6 37 C1.4 40 -1.4 40 -2.6 37 C-4 32 -2.4 27 0 19Z" fill="#ffd76a" />
+                  </>
+                ) : (
+                  <ellipse cx={0} cy={38} rx={4.6} ry={7} fill="#5fb5d4" />
+                )}
+              </g>
+            );
+          })}
+        </svg>
+        <div className="absolute inset-x-[60px] bottom-[52px] grid grid-cols-3 gap-14">
+          {[
+            ['Ocaq', 'Gedəndə köz qalır, külək onu oyadır.'],
+            ['Ot yandırmaq', 'Tarladan meşəyə bir neçə dəqiqəyə keçir.'],
+            ['Siqaret və şüşə', 'Quru ota atılan kötük kifayətdir.'],
+          ].map(([t, d]) => (
+            <div key={t}>
+              <Title size={52}>{t}</Title>
+              <Text size={26} className="mt-1">
+                {d}
+              </Text>
+            </div>
+          ))}
         </div>
       </div>
     ),
   },
 
   {
-    id: 'wind-slope',
-    tone: 'night',
-    source: 'CSIRO; CFA Victoria; Cruz və Alexander, 2019 (118 yanğın üzrə)',
+    id: 'campfire',
+    tone: 'coal',
     el: (
-      <div className="absolute inset-0 grid grid-cols-[820px_1fr] gap-14 px-[80px] pt-[64px] pb-[72px]">
-        <div className="flex min-h-0 flex-col">
-          <Title size={54}>Külək və yoxuş sürəti artırır</Title>
-          <Lead className="mt-5">
-            Külək alovu əyir və közü qabağa aparır. Yoxuşda isti hava yuxarıdakı ağacları əvvəlcədən qızdırır.
-          </Lead>
-          <div className="mt-6 flex min-h-0 flex-1 items-end">
-            <SlopeFireDiagram focus="wind" label="Yamacda yanğın: külək və közlər" />
-          </div>
+      <div className="absolute inset-0">
+        <Clip name="h_campfire" alt="Gecə yanan ocaq" pos="center 60%" filter="brightness(1.1)" />
+        <div className="absolute inset-0 bg-[#042a40]/80" style={{ clipPath: 'polygon(0 0, 44% 0, 30% 100%, 0 100%)' }} />
+        <div className="absolute inset-0 bg-[#5e1a02]/75" style={{ clipPath: 'polygon(52.5% 0, 100% 0, 100% 100%, 38.5% 100%)' }} />
+        <Shade css="linear-gradient(0deg, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.9) 15%, rgba(0,0,0,0) 27%)" />
+        <div className="absolute left-[66px] top-[66px]">
+          <Title size={84}>Su tökdülər</Title>
+          <Text size={27} className="mt-2">10 dəqiqə sonra</Text>
+          <Big size={330} className="mt-10" color="#8fe3ff">47°</Big>
+          <Text size={29} className="mt-8 w-[400px]">
+            Krandan gələn isti su kimidir. <Ink>Təhlükə, demək olar ki, bitdi.</Ink>
+          </Text>
         </div>
-        <div className="flex flex-col justify-between">
-          <div>
-            <div className="text-[30px] font-bold">Hər 10° yoxuş sürəti iki dəfə artırır</div>
-            <div className="mt-5 flex items-end gap-6">
-              {[
-                ['Düz yer', 5, 30],
-                ['10°', 10, 60],
-                ['20°', 20, 120],
-                ['30°', 40, 240],
-              ].map(([a, v, h]) => (
-                <div key={a} className="flex-1">
-                  <div className="whitespace-nowrap text-[32px] font-bold leading-none">
-                    {v} <span className="text-[21px] font-medium text-[color:var(--soft)]">km/saat</span>
-                  </div>
-                  <div className="mt-2 bg-gradient-to-t from-[#9d0208] to-[#f48c06]" style={{ height: Number(h) }} />
-                  <div className="mt-2 text-[22px] text-[color:var(--soft)]">{a}</div>
-                </div>
-              ))}
-            </div>
-            <p className="mt-2 text-[21px] text-[color:var(--soft)]">Hesablama nümunəsi: düz yerdə 5 km/saat gedən yanğın</p>
-          </div>
-          <div>
-            <Figure v="10%" width={170}>
-              Güclü meşə yanğını küləyin sürətinin təxminən onda biri ilə gedir: 40 km/saat külək, 4 km/saat yanğın.
-            </Figure>
-            <Figure v={'< 25%'} width={170} size={54}>
-              Hava rütubəti bundan aşağı düşəndə xəzəl və ot çox tez alışır.
-            </Figure>
-          </div>
+        <div className="absolute left-[850px] right-[60px] top-[66px]">
+          <Title size={84}>Qumla örtdülər</Title>
+          <Text size={27} className="mt-2">10 dəqiqə sonra</Text>
+          <Big size={330} className="mt-10" color="#ffc15a">267°</Big>
+          <Text size={29} className="mt-8">
+            Tüstü yoxdur, sönmüş görünür, amma altı od kimidir. <Ink>8 saat sonra hələ 91° idi</Ink>: dərini 1 saniyəyə yandırır.
+          </Text>
+        </div>
+        <div className="absolute bottom-[50px] left-[66px] right-[60px]">
+          <Title size={66}>
+            Qayda: <span className="text-[#8fe3ff]">su tök, qarışdır, yenə su tök</span>
+          </Title>
         </div>
       </div>
     ),
   },
 
   {
-    id: 'embers',
-    tone: 'ember',
-    source: 'Kilmore East yanğınının tədqiqatı (Avstraliya, 2009); CSIRO',
-    photo: 'Videolar: RachnaChaudhary1 (CC BY-SA 4.0); Phoenix CZE (CC BY 4.0)',
+    id: 'law',
+    tone: 'coal',
     el: (
-      <div className="absolute inset-0 flex flex-col">
-        <div className="grid h-[560px] shrink-0 grid-cols-[1fr_620px] grid-rows-1 gap-[6px]">
-          <Clip name="v_embers" alt="Gecə dağda iki ayrı alov xətti" />
-          <Clip name="v_pyro" alt="Yanğının üstündə yaranan bulud" pos="60% 30%" />
+      <div className="absolute inset-0">
+        <div className="absolute inset-y-0 right-0 w-[860px]">
+          <Clip name="h_trunk" alt="Barmaqlığın arxasında alov" pos="76% center" />
+          {Array.from({ length: 8 }, (_, i) => (
+            <div
+              key={i}
+              className="absolute inset-y-0 w-[34px] shadow-[14px_0_26px_rgba(0,0,0,0.75)]"
+              style={{ left: 96 + i * 100, background: 'linear-gradient(90deg,#0a0a0a 0%,#3a3d3f 30%,#777c80 42%,#26282a 62%,#050505 100%)' }}
+            />
+          ))}
         </div>
-        <div className="grid flex-1 grid-cols-[1fr_620px] gap-[6px]">
-          <div className="flex items-center gap-12 pl-[80px] pr-[50px] pb-[40px]">
-            <div className="shrink-0 whitespace-nowrap text-[110px] font-bold leading-none tracking-tight text-[color:var(--accent)]">
-              33 km
-            </div>
-            <div>
-              <div className="text-[34px] font-bold leading-tight">Köz yanğını qabaqlayır</div>
-              <p className="mt-2 text-[23px] leading-[1.45] text-[color:var(--soft)]">
-                Avstraliyada külək yanan qabıqları bu qədər uzağa aparıb yeni yanğın başladıb. Ona görə çay və yol həmişə xilas
-                etmir.
-              </p>
-            </div>
+        <Shade css="linear-gradient(90deg, #000 46%, rgba(0,0,0,0.55) 58%, rgba(0,0,0,0) 74%)" />
+        <div className="absolute left-[70px] top-[56px] w-[860px]">
+          <Title size={112}>
+            Bir ocaq
+            <br />
+            <Hot>neçə ildir?</Hot>
+          </Title>
+          <div className="mt-10 grid grid-cols-[408px_1fr] items-center gap-x-9 gap-y-9">
+            <Big size={112} color="var(--ink)">20–30 ₼</Big>
+            <Text size={28}>
+              <Ink>Cərimə.</Ink> Meşədə yanğın qaydasını pozdun, amma heç nə yanmadı.
+            </Text>
+            <Big size={130} color="#ffc46b">4 ilədək</Big>
+            <Text size={28}>
+              <Ink>Həbs.</Ink> Ehtiyatsızlıqdan meşə yandı. Ziyan böyüdükcə illər artır: 1, 2, 4.
+            </Text>
+            <Big size={130}>8 ilədək</Big>
+            <Text size={28}>
+              <Ink>Həbs.</Ink> Qəsdən yandırdın. Üstünə ziyanın ən azı iki misli qədər cərimə gələ bilər.
+            </Text>
           </div>
-          <div className="flex flex-col justify-center pl-8 pr-[60px] pb-[40px]">
-            <div className="text-[34px] font-bold leading-tight">Yanğın öz buludunu yaradır</div>
-            <p className="mt-2 text-[23px] leading-[1.45] text-[color:var(--soft)]">
-              İsti hava yuxarı qalxıb pirokumulus buludu yaradır. O, küləyi dəyişir, hətta ildırım çaxdıra bilir.
-            </p>
+        </div>
+        <Text size={25} className="absolute bottom-[52px] left-[70px]">
+          Cinayət Məcəlləsi, maddə 260
+        </Text>
+      </div>
+    ),
+  },
+
+  {
+    id: 'flame',
+    tone: 'coal',
+    el: (
+      <div className="absolute inset-0">
+        <div className="absolute inset-y-0 left-[-40px] right-[-40px]">
+          <Clip name="h_trunk" alt="Ağac gövdəsinin qarşısında alov" pos="center" />
+        </div>
+        <Shade css="linear-gradient(90deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.72) 40%, rgba(0,0,0,0) 62%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.6) 100%)" />
+        <div className="absolute left-[70px] top-[56px] w-[860px]">
+          <Title size={116}>
+            Odun yanmır.
+            <br />
+            <Hot>Onun qazı yanır</Hot>
+          </Title>
+          <Text size={29} className="mt-5 w-[720px]">
+            Şam kimi: fitil yox, mumun buxarı yanır. Ağac da əvvəl quruyur, sonra qaz buraxır, sonra alışır.
+          </Text>
+        </div>
+        <ol className="absolute bottom-[56px] left-[70px] w-[800px]">
+          {(
+            [
+              ['100°', 'su buxarlanır, ağac quruyur', '#9fd8ea', 92],
+              ['200°', 'odun parçalanır, qaz çıxır', '#ffd27a', 108],
+              ['300°', 'qaz havaya qarışıb alışır', '#ff8a34', 126],
+            ] as const
+          ).map(([t, d, c, s]) => (
+            <li key={t} className="flex items-center gap-9 pt-3">
+              <Big size={s} color={c} className="w-[240px]">{t}</Big>
+              <span className="text-[33px] font-semibold">{d}</span>
+            </li>
+          ))}
+        </ol>
+        <div className="absolute right-[56px] top-[70px] text-right">
+          <Big size={104} color="#fff">300°</Big>
+          <Text size={26} className="mt-2">alovun ucu</Text>
+        </div>
+        <div className="absolute bottom-[64px] right-[56px] text-right">
+          <Big size={150}>1100°</Big>
+          <Text size={26} className="mt-2">alovun dibi</Text>
+        </div>
+      </div>
+    ),
+  },
+
+  {
+    id: 'triangle',
+    tone: 'coal',
+    el: (
+      <div className="absolute inset-0 bg-black">
+        <div className="absolute left-[410px] top-[70px] h-[690px] w-[780px]" style={{ filter: 'drop-shadow(0 0 46px rgba(255,110,30,0.6))' }}>
+          <div className="h-full w-full" style={{ clipPath: 'polygon(50% 0, 100% 100%, 0 100%)' }}>
+            <Clip name="h_front" alt="Üçbucağın içində yanan meşə" pos="40% center" filter="brightness(1.35) saturate(1.3)" />
+            <div className="absolute inset-0 mix-blend-overlay" style={{ background: 'linear-gradient(180deg,#ff8a2a 0%,#ff5a10 55%,#7a1c00 100%)' }} />
           </div>
+        </div>
+        <div className={`${DISPLAY} absolute left-[600px] top-[430px] w-[400px] text-center text-[96px] leading-[0.95] [text-shadow:0_4px_30px_#000]`}>
+          Birini
+          <br />
+          götür
+        </div>
+        <div className="absolute left-[70px] top-[60px] w-[560px]">
+          <Title size={100}>
+            Yanğının
+            <br />
+            <Hot>üç ayağı var</Hot>
+          </Title>
+        </div>
+        <div className="absolute left-[910px] top-[64px] w-[630px]">
+          <Title size={74}>İstilik</Title>
+          <Text size={28} className="mt-2">
+            <Ink>Su götürür.</Ink> Buxara çevrilən su istini özü ilə aparır.
+          </Text>
+        </div>
+        <div className="absolute left-[70px] top-[520px] w-[400px]">
+          <Title size={74}>Yanacaq</Title>
+          <Text size={28} className="mt-2">
+            <Ink>Zolaq götürür.</Ink> Otu və xəzəli torpağa qədər qazıyırlar, alova yeməyə heç nə qalmır.
+          </Text>
+        </div>
+        <div className="absolute left-[1190px] top-[520px] w-[360px]">
+          <Title size={74}>Oksigen</Title>
+          <Text size={28} className="mt-2">
+            <Ink>Köpük və torpaq götürür.</Ink> Alovla havanın arasına örtük salırlar.
+          </Text>
+        </div>
+        <div className="absolute inset-x-0 bottom-[46px] text-center text-[30px] font-semibold">
+          Meşədə havanı bağlamaq olmur. Ona görə əsas silah su və zolaqdır.
+        </div>
+      </div>
+    ),
+  },
+
+  {
+    id: 'floors',
+    tone: 'coal',
+    el: (
+      <div className="absolute inset-0 bg-black">
+        {(
+          [
+            { x: 0, w: 480, top: 640, el: <Photo src={`${P}peat.jpg`} alt="Torf sahəsindən çıxan tüstü" pos="center 60%" /> },
+            { x: 488, w: 520, top: 530, el: <Photo src={`${P}surface.jpg`} alt="Yerdə yanan xəzəl və ot" pos="center 78%" /> },
+            { x: 1016, w: 584, top: 0, el: <Clip name="h_column" alt="Ağacların üstünə qalxan alov" pos="52% center" /> },
+          ] as const
+        ).map((c) => (
+          <div key={c.x} className="absolute bottom-0" style={{ left: c.x, width: c.w, top: c.top }}>
+            {c.el}
+          </div>
+        ))}
+        <div className="absolute bottom-0 left-[1016px] h-[420px] w-[584px]" style={{ background: 'linear-gradient(0deg, rgba(0,0,0,0.94) 20%, rgba(0,0,0,0) 100%)' }} />
+        <Title size={100} className="absolute left-[66px] top-[48px] whitespace-nowrap">
+          Alovun boyu <Hot>silahı seçir</Hot>
+        </Title>
+        <div className="absolute left-[66px] top-[345px] w-[390px]">
+          <Big size={104} className="pt-[6px]">0 m</Big>
+          <Title size={60} className="mt-3">Torpaq altı</Title>
+          <Text size={26} className="mt-2">
+            Alov görünmür, köklər közərir. <Ink>Yeri su ilə doldururlar.</Ink>
+          </Text>
+        </div>
+        <div className="absolute left-[520px] top-[215px] w-[480px]">
+          <Big size={104} className="pt-[6px]">2,4 m-dək</Big>
+          <Title size={60} className="mt-3">Yer üstü</Title>
+          <Text size={26} className="mt-1">
+            1,2 m-ə qədər əl aləti bəs edir. <Ink>Hündürdürsə, maşın və buldozer lazımdır.</Ink>
+          </Text>
+        </div>
+        <div className="absolute bottom-[54px] left-[1056px] w-[510px]">
+          <Big size={140}>2,4 m+</Big>
+          <Title size={60} className="mt-3">Tac yanğını</Title>
+          <Text size={26} className="mt-1">
+            Ağacların başı ilə qaçır. Qabağına çıxmırlar, <Ink>uzaqda geniş zolaq açırlar.</Ink>
+          </Text>
         </div>
       </div>
     ),

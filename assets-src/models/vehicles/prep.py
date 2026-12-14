@@ -314,7 +314,7 @@ def lj():
     ro=mat('RedCrescent',(1,1,1),.5,img='dec_crescent.png'); rt=mat('RedCrescentText',(1,1,1),.5,img='dec_rc_text.png'); D=[]
     for s in(1,-1):
         D.append(decal('d',ro,shell,P(s*70,5,55),.36,.36,s)); D.append(decal('d',rt,shell,P(s*70,52,55),.62,.195,s))
-    D.append(decal('d',ro,None,P(-20,-120.5,44),.5,.5,'f')); D.append(decal('d',ro,shell,P(0,-70,110),.5,.5,'h'))
+    D.append(decal('d',ro,shell,P(0,-70,110),.5,.5,'h'))
     join(D,'Decals')
     for w in W: hub(w); smooth(w,35)
     body=join([o for o in bpy.context.scene.objects if o.type=='MESH' and o not in W and o.name!='Decals'],'Body'); smooth(body,35)

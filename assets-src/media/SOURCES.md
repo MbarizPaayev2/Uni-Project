@@ -4,33 +4,30 @@ Resized and recompressed. Clips are short cuts without sound, some slowed down,
 with the end cross-faded into the beginning so they loop. All files come from
 Wikimedia Commons unless another place is named.
 
-## Videos (`public/teqdimat/v_*.mp4`)
+The slides carry no credits; they are all listed here.
+
+## Videos (`public/teqdimat`, 1920x1080)
 
 | File | Original | Author | Licence |
 |---|---|---|---|
-| v_night, v_blaze, v_sprout | Wildfires 101: How NASA Studies Fires in a Changing World (SVS14285, Intro) | NASA's Scientific Visualization Studio, KBR Wyle Services | Public domain |
-| v_surface | same series, Anatomy | NASA's Scientific Visualization Studio | Public domain |
-| v_sat, v_scan | same series, Remote | NASA's Scientific Visualization Studio | Public domain |
-| v_pyro | Pyrocumulus 2022 Czechia.webm (sped up) | Phoenix CZE | CC BY 4.0 |
-| v_embers | Mountain Forest Fire in Pauri Garhwal District.webm | RachnaChaudhary1 | CC BY-SA 4.0 |
-| v_crew | Long Bar Fire - 2020-09-04.ogv | Government of California | Public domain |
-| v_drop | Modrite icp 20260730.webm | U.S. Forest Service | Public domain |
+| h_title | h_crown with the title composited behind the ridge | NASA / project | Public domain footage |
+| h_crown, h_column, h_front, h_smoke, h_plume, h_burnt, h_regrow, h_drone | NASA FireSense B-roll, SVS 14559 | NASA's Scientific Visualization Studio | Public domain |
+| h_embers, h_town, h_sat | Wildfires 101, SVS 14285 | NASA's Scientific Visualization Studio | Public domain |
+| h_canada | satellite view of the 2023 Canadian wildfire smoke | NOAA NESDIS | Public domain |
+| h_campfire, h_trunk | Mixkit 51633 and 567 | Mixkit | Mixkit free licence |
+| h_line | Prescribed fire, North Bank Habitat Management Area (55449061575) | Bureau of Land Management, Oregon & Washington | Public domain |
+| g_globe | drawn by the project from NASA Blue Marble and FIRMS NOAA-20 VIIRS active fires, 7-14 December 2026 (346 740 detections, low confidence ones not drawn) | NASA | Public domain data |
+| g_sabran | 3D relief rendered by the project from NASADEM heights and Copernicus Sentinel-2 images of 17 July and 31 August 2022. The orange area is our own estimate from the two images, about 2100 ha in this frame, not the official 3711 ha of the whole district | NASA, ESA | Open data, contains modified Copernicus Sentinel data 2022 |
 
 ## Photos (`public/teqdimat`)
 
 | File | Original | Author | Licence |
 |---|---|---|---|
-| pioneer | Pioneer Fire - Night - Flames fury burn trees | U.S. Forest Service / USDA | Public domain |
-| silhouette (cropped) | Wickiup Rx Project, Nez Perce-Clearwater National Forests (52798586150) | Forest Service, Northern Region | Public domain |
-| bucket | Bambi bucket drop DVIDS304223 | Airman 1st Class Rachelle Elsea | Public domain |
+| az | MODIS Terra true colour, 20 June 2025, cut along the Natural Earth border | NASA GIBS | Public domain |
+| shabran_before, shabran_after | Sentinel-2, 17 July and 31 August 2022 | ESA Copernicus | Open data |
+| be200_cut | RF-21512 - Beriev Be-200 ChS Altair (40900049740), sky removed | Dylan Agbagni | CC0 |
+| road, haze | stills from NASA wildfire footage (SVS 14285, SVS 14559) | NASA | Public domain |
 | tower | Paul Bunyan Scenic Byway - Historic Fire Tower - NARA 7720979 | U.S. National Archives | Public domain |
-| hirkan | Hirkan National Park (Sipiapart) | Vaflilit | CC BY-SA 4.0 |
-| gabala | Azerbaijan Gabala 1 | Havin_HP | CC BY-SA 4.0 |
-| be200 | Colored water release from Be-200 at MAKS-2009 aeroshow | Sergey Vladimirov | CC BY 2.0 |
-| campfire | Fire-Mehdi-3 | Mehdi | CC BY-SA 3.0 |
-| lightning | Dinosaur shaped lightning over Blue Mesa | Hallie Larsen, National Park Service | Public domain |
-| taylor | Firefighters on the front line of Taylor Fire (3910837444) | Northern Arizona Incident Management Team | CC BY-SA 2.0 |
-| lfire | Lightning Fires at Buckhead Mountain-103 (34727478062) | U.S. Forest Service, Pacific Northwest Region | Public domain |
 | film_fire, film_service, film_river | stills from the project's own 3D film | project | - |
 
 The other photos in the folder belong to the first version of the presentation.
